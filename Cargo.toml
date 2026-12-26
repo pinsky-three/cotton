@@ -1,0 +1,47 @@
+[package]
+name = "cotton"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+default = ["desktop"]
+desktop = ["dep:bevy", "dep:bevy_egui", "dep:wgpu", "dep:bytemuck", "dep:futures-lite"]
+
+[dependencies]
+wgpu = { version = "27", optional = true, default-features = false, features = ["wgsl", "metal", "vulkan", "dx12"] }
+bytemuck = { version = "1.25", optional = true, features = ["derive"] }
+futures-lite = { version = "2.7", optional = true }
+glam = "0.30.10"
+rayon = "1.12.0"
+bevy = { version = "0.18.1", default-features = false, features = ["std", "async_executor", "multi_threaded", "bevy_log", "bevy_winit", "bevy_core_pipeline", "x11", "wayland"], optional = true }
+bevy_egui = { version = "0.39.1", default-features = false, features = ["default_fonts", "render"], optional = true }
+pinsky_vertical = { path = "../pinsky-type/surfaces/rust" }
+png = "0.18.1"
+
+[profile.dev]
+debug = 0
+
+[profile.dev.package.cotton]
+opt-level = 3
+
+[profile.dev.package."*"]
+opt-level = 0
+
+[profile.dev.package.epaint]
+opt-level = 2
+
+[profile.dev.package.png]
+opt-level = 2
+
+[profile.dev.package.fdeflate]
+opt-level = 2
+
+[profile.dev.package.rayon]
+opt-level = 3
+
+[profile.dev.package.rayon-core]
+opt-level = 3
+
+[profile.dev.package.glam]
+opt-level = 3

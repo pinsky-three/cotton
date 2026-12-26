@@ -1,0 +1,135 @@
+#[cfg(feature = "desktop")]
+mod desktop;
+#[cfg(feature = "desktop")]
+mod gpu;
+mod microscope;
+mod model;
+mod network;
+mod paper;
+mod render;
+mod study;
+#[cfg(feature = "desktop")]
+mod upload;
+mod volume;
+
+use model::*;
+use render::*;
+use std::{fs, io::Write, path::Path};
+use study::*;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    match args.as_slice() {
+        #[cfg(feature = "desktop")]
+        [flag, dir] if flag == "--gpu-proof" => gpu::proof(Path::new(dir))?,
+        [flag, dir] if flag == "--micro-proof" => microscope::proof(Path::new(dir))?,
+        [flag, dir] if flag == "--proof" => proof(Path::new(dir))?,
+        #[cfg(feature = "desktop")]
+        [] => gpu::studio::run(false),
+        #[cfg(feature = "desktop")]
+        [flag] if flag == "--microscope" => gpu::studio::run(true),
+        #[cfg(feature = "desktop")]
+        [flag] if flag == "--cpu" => desktop::run(false),
+        #[cfg(feature = "desktop")]
+        [flag] if flag == "--cpu-microscope" => desktop::run(true),
+        _ => return Err("Usage: cotton [--microscope | --gpu-proof DIR | --cpu | --cpu-microscope | --proof DIR | --micro-proof DIR]".into()),
+    }
+    Ok(())
+}
+
+fn proof(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    fs::create_dir_all(dir)?;
+    let mut sheet = Sheet::with_network(137);
+    let mut pixels = vec![];
+    let mut csv = fs::File::create(dir.join("speed.csv"))?;
+    writeln!(
+        csv,
+        "ink,speed_mm_s,age_after_plot_s,width_mm,film_nl,pores_nl,core_nl,bound_water_nl,colour_equiv_nl"
+    )?;
+    for (study, name) in STUDIES {
+        sheet.clear();
+        let mut plot = Plot::new(study, PENS[0], 2000. / 60.);
+        while plot.pending() {
+            plot.step(&mut sheet);
+        }
+        let stem = name.to_lowercase().replace(' ', "-");
+        println!(
+            "{name}  {:.3} s  {:.2} nL deposited",
+            sheet.ticks as f32 * DT,
+            sheet.budget.supplied.iter().sum::<f64>()
+        );
+        render(&sheet, Mode::Print, &mut pixels);
+        save(&dir.join(format!("{stem}.png")), &pixels)?;
+        if study == Study::Rewet {
+            for _ in 0..600 {
+                sheet.tick();
+            }
+            render(&sheet, Mode::Print, &mut pixels);
+            save(&dir.join("rewet-5s.png"), &pixels)?;
+        }
+        if study == Study::Speed {
+            for (mode, label) in MODES.into_iter().skip(1) {
+                render(&sheet, mode, &mut pixels);
+                save(
+                    &dir.join(format!("speed-{}.png", label.to_lowercase())),
+                    &pixels,
+                )?;
+            }
+            let mut elapsed = 0;
+            for time in [0, 1, 5, 15, 60] {
+                while elapsed < time * 120 {
+                    if !sheet.drying() {
+                        break;
+                    }
+                    sheet.tick();
+                    elapsed += 1;
+                }
+                measure(&sheet, time, &mut csv)?;
+            }
+            render(&sheet, Mode::Print, &mut pixels);
+            save(&dir.join("speed-60s.png"), &pixels)?;
+        }
+    }
+    Ok(())
+}
+
+// Nine 6 x 4 mm windows. Width averages columns in the central millimetre,
+// at a fixed shade-independent threshold of 0.5 µm equivalent colour.
+fn measure(sheet: &Sheet, time: u32, csv: &mut impl Write) -> std::io::Result<()> {
+    for (row, ink) in NAMES.iter().enumerate() {
+        for (col, speed) in [10, 25, 50].iter().enumerate() {
+            let mut sums = [0f64; 5];
+            let mut width = 0.;
+            let mut samples = 0;
+            for u in W / 4 + col * W / 6..W / 4 + (col + 1) * W / 6 {
+                let centre = 12.4 + 5.55 * col as f32;
+                let measure = (((u as f32 + 0.5) * DX) - centre).abs() <= 0.5;
+                if measure {
+                    samples += 1;
+                }
+                for v in H / 4 + row * H / 6..H / 4 + (row + 1) * H / 6 {
+                    let c = sheet.sample(v * W + u);
+                    let m = c.color(row);
+                    if measure && m >= 0.5 {
+                        width += DX;
+                    }
+                    for (s, x) in sums.iter_mut().zip([
+                        c.film.volume(),
+                        c.pores.volume(),
+                        c.core.volume(),
+                        c.bound,
+                        m,
+                    ]) {
+                        *s += (x * AREA) as f64;
+                    }
+                }
+            }
+            write!(csv, "{ink},{speed},{time},{:.4}", width / samples as f32)?;
+            for s in sums {
+                write!(csv, ",{s:.6}")?;
+            }
+            writeln!(csv)?;
+        }
+    }
+    Ok(())
+}
