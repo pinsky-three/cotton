@@ -20,6 +20,8 @@ The initial Cotton build used [Axioms c6b2598](https://github.com/pinsky-three/a
 
 Run `cargo run --locked` from this directory to open a blank sheet on the walnut desk. Drag on the paper and watch the section below. Press **M** over the mark or click **Fibres**. Click anywhere in the section to inspect that depth, or choose **Back face** in the microscope. Press **M** again to return to the desk.
 
+Press **O** to [orbit the desk](proofs/gpu/orbit.png) with a drag or a two-finger swipe. Press **O** again to draw. You can also hold **Option** and drag for temporary orbit. **Esc** restores the centered overhead view. **C** hides the live section for more drawing space.
+
 **Marker soak** clears the sheet and applies a large vermilion dose at the centre. Look for the first colour near the back after about four simulated seconds at the default settings. **Plot study → Contours** draws three marker sweeps and twelve carbon lines. Try **Raking** or **Golden** as they dry.
 
 ![Contour study on the 3D desk](proofs/gpu/contours.png)

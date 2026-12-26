@@ -9,6 +9,9 @@ pub const WIDTH: u32 = 2048;
 pub const HEIGHT: u32 = 1024;
 pub const SECTION: u32 = 432;
 pub const LAYERS: usize = 32;
+// Orthographic width at the paper's aspect ratio, with a small border.
+const FIT_SPAN: f32 = SIZE[0] * 1.045;
+const SECTION_ASPECT: f32 = 7.5;
 const NODES: u64 = (W * H * LAYERS) as u64;
 const OUTPUT: u64 = WIDTH as u64 * (HEIGHT + SECTION) as u64 * 4;
 const LIMIT: usize = W * H;
@@ -26,19 +29,12 @@ pub struct Controls {
 }
 impl Default for Controls {
     fn default() -> Self {
-        let tilt = 19_f32.to_radians();
-        let yaw = 6_f32.to_radians();
         Self {
             stock: [500., 0.65, 0.5, 0.75],
             frame: [0, WIDTH, HEIGHT, SECTION],
-            camera: [18., 12., 45., 0.],
-            horiz: [yaw.cos(), yaw.sin(), 0., 0.],
-            vert: [
-                -yaw.sin() * tilt.cos(),
-                yaw.cos() * tilt.cos(),
-                -tilt.sin(),
-                0.,
-            ],
+            camera: [CENTER[0], CENTER[1], FIT_SPAN, 0.],
+            horiz: [1., 0., 0., 0.],
+            vert: [0., 1., 0., 0.],
             probe: [18., 12., 2.4, 1.],
             light: [-0.46, -0.54, 0.7, 0.25],
             view: [2., 0., 0., 0.],
@@ -461,7 +457,7 @@ pub fn proof(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                     0.
                 };
                 controls.horiz[3] = mode;
-                controls.camera[2] = if mode == 0. { 45. } else { 0.82 };
+                controls.camera[2] = if mode == 0. { FIT_SPAN } else { 0.82 };
                 let mut enc = d.create_command_encoder(&Default::default());
                 engine.encode(&mut enc, &q, controls, &[], 0);
                 engine.render(&mut enc, SECTION);

@@ -1,15 +1,18 @@
 //! Drawing and inspection on one GPU-resident sheet.
-use super::{Brush, Controls, Dose, Engine, HEIGHT, LAYERS, SECTION, WIDTH};
+use super::{
+    Brush, Controls, Dose, Engine, FIT_SPAN, HEIGHT, LAYERS, SECTION, SECTION_ASPECT, WIDTH,
+};
 use crate::{
     model::*,
     study::{Plot, STUDIES, Study},
     volume::Orbit,
 };
 use bevy::{
+    input::gestures::{PinchGesture, RotationGesture},
     prelude::{
         App, AssetId, Assets, Camera2d, Commands, DefaultPlugins, Handle, Image,
-        IntoScheduleConfigs, Local, PluginGroup, Res, ResMut, Resource, Single, Startup, Time,
-        Window, WindowPlugin, default,
+        IntoScheduleConfigs, Local, MessageReader, PluginGroup, Res, ResMut, Resource, Single,
+        Startup, Time, Window, WindowPlugin, default,
     },
     render::{
         Render, RenderApp, RenderSystems,
@@ -96,7 +99,7 @@ fn render(
                 export_rows(
                     &mut rgb,
                     &bytes[(WIDTH * HEIGHT * 4) as usize..],
-                    (WIDTH as f32 / 4.8).round() as usize,
+                    (WIDTH as f32 / SECTION_ASPECT).round() as usize,
                     SECTION as usize,
                 );
             }
@@ -148,6 +151,8 @@ struct Studio {
     texture: Option<(Handle<Image>, TextureId)>,
     camera: V2,
     span: f32,
+    fitted: bool,
+    orbit_tool: bool,
     aspect: f32,
     shade: f32,
     orbit: Orbit,
@@ -184,10 +189,12 @@ impl Studio {
         let mut s = Self {
             texture: None,
             camera: V2::from_array(CENTER),
-            span: 45.,
+            span: FIT_SPAN,
+            fitted: true,
+            orbit_tool: false,
             aspect: 2.,
             shade: 0.25,
-            orbit: Orbit { yaw: 6., tilt: 19. },
+            orbit: Orbit::default(),
             section: true,
             probe: V2::from_array(CENTER),
             pinned: false,
@@ -225,6 +232,7 @@ impl Studio {
     fn inspect(&mut self, p: V2) {
         self.camera = p;
         self.span = 0.72;
+        self.fitted = false;
         self.orbit = Orbit {
             tilt: 27.,
             yaw: -15.,
@@ -233,10 +241,30 @@ impl Studio {
     }
     fn fit(&mut self) {
         self.camera = V2::from_array(CENTER);
-        self.span = 45.;
-        self.orbit = Orbit { yaw: 6., tilt: 19. };
+        self.span = FIT_SPAN;
+        self.fitted = true;
+        self.orbit_tool = false;
+        self.orbit = Orbit::default();
         self.depth = 0.;
         self.prev = None;
+    }
+    fn rotate(&mut self, yaw: f32, tilt: f32) {
+        self.orbit.yaw = (self.orbit.yaw + yaw + 180.).rem_euclid(360.) - 180.;
+        self.orbit.tilt = (self.orbit.tilt + tilt).clamp(-63., 63.);
+        self.prev = None;
+    }
+    fn frame_sheet(&mut self) {
+        if !self.fitted {
+            return;
+        }
+        // Project the whole slab into the viewport. During orbit only
+        // pull back when a corner would leave the fitted view.
+        let [u, v, _] = self.orbit.axes();
+        let size = V2::from_array(SIZE);
+        let width = u.truncate().abs().dot(size);
+        let height = v.truncate().abs().dot(size) + 2. * v.z.abs() * self.stock.caliper * 0.001;
+        let required = height.max(width / self.aspect) * self.aspect.min(1.5);
+        self.span = FIT_SPAN.max(required * FIT_SPAN / SIZE[0]);
     }
     fn reset(&mut self) {
         self.clear = true;
@@ -253,6 +281,7 @@ impl Studio {
         self.reset();
         self.fit();
         self.span = 25.;
+        self.fitted = false;
         self.paused = false;
         self.pinned = false;
         self.plot = Plot::new(study, self.pen, 2000. / 60.);
@@ -283,7 +312,7 @@ impl Studio {
             probe: [
                 self.probe.x,
                 self.probe.y,
-                p.caliper * 0.0048,
+                p.caliper * 0.001 * SECTION_ASPECT,
                 self.brightness,
             ],
             light: [cs * l, sn * l, z, self.warmth],
@@ -348,9 +377,16 @@ fn ui(
     mut studio: ResMut<Studio>,
     mut frame: ResMut<Packet>,
     time: Res<Time>,
+    mut pinches: MessageReader<PinchGesture>,
+    mut twists: MessageReader<RotationGesture>,
 ) -> bevy::prelude::Result {
     let s = &mut *studio;
     let init = s.texture.is_none();
+    // Winit supplies native Mac trackpad events separately from egui.
+    let pad = Trackpad {
+        pinch: pinches.read().map(|g| g.0).sum(),
+        twist: twists.read().map(|g| g.0).sum(),
+    };
     if init {
         let img = Image::new_fill(
             wgpu::Extent3d {
@@ -398,6 +434,10 @@ fn ui(
         }
         if i.key_pressed(Key::C) {
             s.section = !s.section;
+        }
+        if i.key_pressed(Key::O) {
+            s.orbit_tool = !s.orbit_tool;
+            s.prev = None;
         }
         if i.key_pressed(Key::T) {
             s.orbit = if s.orbit == Orbit::default() {
@@ -476,7 +516,7 @@ fn ui(
     }
     CentralPanel::default()
         .frame(Frame::new().fill(BASE).inner_margin(6))
-        .show(ctx, |ui| workspace(ui, s, &frame, dt));
+        .show(ctx, |ui| workspace(ui, s, &frame, dt, pad));
     if !s.tools {
         Area::new(Id::new("open"))
             .fixed_pos(pos2(8., 8.))
@@ -528,7 +568,12 @@ fn ui(
     }
     Ok(())
 }
-fn workspace(ui: &mut Ui, s: &mut Studio, frame: &Packet, dt: f32) {
+#[derive(Default, Clone, Copy)]
+struct Trackpad {
+    pinch: f32,
+    twist: f32,
+}
+fn workspace(ui: &mut Ui, s: &mut Studio, frame: &Packet, dt: f32, pad: Trackpad) {
     if s.tools {
         ui.horizontal_wrapped(|ui| {
             if ui.selectable_label(!s.micro(), "Desk").clicked() {
@@ -538,6 +583,8 @@ fn workspace(ui: &mut Ui, s: &mut Studio, frame: &Packet, dt: f32) {
                 s.inspect(s.probe);
             }
             ui.toggle_value(&mut s.section, "Section · C");
+            ui.toggle_value(&mut s.orbit_tool,"Orbit · O")
+                .on_hover_text("Drag or swipe to orbit. Hold Option or use the middle button for temporary orbit.");
             if ui.button("Top · T").clicked() {
                 s.orbit = Orbit::default();
             }
@@ -573,12 +620,12 @@ fn workspace(ui: &mut Ui, s: &mut Studio, frame: &Packet, dt: f32) {
                     }
                 }
             });
-            ui.monospace(format!("{:.1}×", 45. / s.span));
+            ui.monospace(format!("{:.1}×", FIT_SPAN / s.span));
         });
     }
     let footer = if s.tools { 24. } else { 0. };
     let slice = if s.section {
-        (ui.available_width() / 4.8).min(ui.available_height() * 0.25) + 23.
+        (ui.available_width() / SECTION_ASPECT).min(ui.available_height() * 0.16) + 23.
     } else {
         0.
     };
@@ -587,7 +634,7 @@ fn workspace(ui: &mut Ui, s: &mut Studio, frame: &Packet, dt: f32) {
         (ui.available_height() - slice - footer).max(80.),
     );
     let (area, response) = ui.allocate_exact_size(size, Sense::drag());
-    canvas(ui, s, area, response, dt);
+    canvas(ui, s, area, response, dt, pad);
     if s.section {
         section(ui, s, slice - 23.);
     }
@@ -596,10 +643,11 @@ fn workspace(ui: &mut Ui, s: &mut Studio, frame: &Packet, dt: f32) {
         if !result.is_empty() {
             ui.small(result.as_str());
         } else {
-            ui.monospace(concat!(
-                "Drag to draw    ·    Scroll to zoom    ·    Right-drag to pan",
-                "    ·    Shift + right-drag to orbit"
-            ));
+            ui.monospace(if s.orbit_tool {
+                "Drag or swipe to orbit    ·    Pinch to zoom    ·    O to draw    ·    Esc to fit"
+            } else {
+                "Drag to draw    ·    Scroll or pinch to zoom    ·    Right-drag to pan    ·    Option-drag to orbit"
+            });
         }
     }
 }
@@ -632,6 +680,7 @@ fn panel(ui: &mut Ui, s: &mut Studio) {
             let selected = s.pen.tip == pen.tip
                 && (pen.tip != 0 || (s.pen.diameter < 0.15) == (pen.diameter < 0.15));
             if ui.selectable_label(selected, label).clicked() {
+                s.orbit_tool = false;
                 s.pen = pen;
                 s.drop = false;
             }
@@ -655,6 +704,7 @@ fn panel(ui: &mut Ui, s: &mut Studio) {
             let button = Button::new(text).fill(Color32::from_rgb(r, g, b));
             let resp = ui.add_sized([75., 25.], button);
             if resp.clicked() {
+                s.orbit_tool = false;
                 s.pen.ink = k;
             }
             if k == s.pen.ink {
@@ -671,8 +721,15 @@ fn panel(ui: &mut Ui, s: &mut Studio) {
         }
     });
     ui.horizontal(|ui| {
-        ui.selectable_value(&mut s.drop, false, "Draw");
-        ui.selectable_value(&mut s.drop, true, "Drop");
+        for (drop, label) in [(false, "Draw"), (true, "Drop")] {
+            if ui
+                .selectable_label(!s.orbit_tool && s.drop == drop, label)
+                .clicked()
+            {
+                s.drop = drop;
+                s.orbit_tool = false;
+            }
+        }
         if ui.button("Dose centre").clicked() {
             s.pulse(s.camera);
         }
@@ -738,7 +795,7 @@ fn panel(ui: &mut Ui, s: &mut Studio) {
     slider(ui, "Exposure", &mut s.brightness, 0.55..=1.35, "×");
     slider(ui, "Warmth", &mut s.warmth, 0.0..=1., "");
     slider(ui, "Window", &mut s.shade, 0.0..=1., "");
-    slider(ui, "Tilt", &mut s.orbit.tilt, 0.0..=63., "°");
+    slider(ui, "Tilt", &mut s.orbit.tilt, -63.0..=63., "°");
     slider(ui, "Rotate", &mut s.orbit.yaw, -180.0..=180., "°");
     ui.separator();
     title(ui, "04    COTTON   /   300 g/m²");
@@ -768,28 +825,57 @@ fn panel(ui: &mut Ui, s: &mut Studio) {
     });
     ui.weak("Experimental model · uncalibrated");
 }
-fn canvas(ui: &mut Ui, s: &mut Studio, area: Rect, resp: Response, dt: f32) {
-    let rect = area;
-    s.aspect = rect.aspect_ratio();
-
+fn canvas(ui: &mut Ui, s: &mut Studio, rect: Rect, resp: Response, dt: f32, pad: Trackpad) {
+    s.aspect = rect.aspect_ratio().max(0.01);
     let mouse = ui
         .input(|i| i.pointer.hover_pos())
         .filter(|p| rect.contains(*p));
-    if let Some(p) = mouse.filter(|_| resp.hovered()) {
-        let f = ui.input(|i| (i.smooth_scroll_delta.y * 0.006).exp() * i.zoom_delta());
-        let before = s.world(rect, p);
-        s.span = (s.span / f).clamp(0.125, 65.);
-        s.camera += before - s.world(rect, p);
-    }
-    if resp.dragged_by(PointerButton::Secondary) {
+    let orbit_mode = s.orbit_tool || ui.input(|i| i.modifiers.alt);
+    let right = resp.dragged_by(PointerButton::Secondary);
+    let rotating = resp.dragged_by(PointerButton::Middle)
+        || (right && ui.input(|i| i.modifiers.shift))
+        || (orbit_mode && resp.dragged_by(PointerButton::Primary));
+    if rotating {
         let d = resp.drag_delta();
-        if ui.input(|i| i.modifiers.shift) {
-            s.orbit.yaw = (s.orbit.yaw + d.x * 0.35 + 180.).rem_euclid(360.) - 180.;
-            s.orbit.tilt = (s.orbit.tilt - 0.32 * d.y).clamp(0., 63.);
-        } else {
-            s.camera = s.world(rect, rect.center() - d);
-        }
+        s.rotate(d.x * 0.35, -d.y * 0.32);
+    } else if right {
+        s.camera = s.world(rect, rect.center() - resp.drag_delta());
+        s.fitted = false;
         s.prev = None;
+    }
+    let mut navigating = rotating || right || orbit_mode;
+    if let Some(p) = mouse.filter(|_| resp.hovered()) {
+        let (scroll, zoom, rotation, multi) = ui.input(|i| {
+            (
+                i.smooth_scroll_delta,
+                i.zoom_delta(),
+                i.rotation_delta(),
+                i.multi_touch(),
+            )
+        });
+        let swipe = if orbit_mode { scroll } else { Vec2::ZERO }
+            + multi.map_or(Vec2::ZERO, |t| t.translation_delta);
+        // RotationGesture is counterclockwise in degrees. egui measures
+        // clockwise radians. Orbit the whole desk around the camera focus.
+        let yaw = pad.twist - rotation.to_degrees() + swipe.x * 0.32;
+        let tilt = -swipe.y * 0.28;
+        if yaw != 0. || tilt != 0. {
+            s.rotate(yaw, tilt);
+            navigating = true;
+        }
+        s.frame_sheet();
+        let wheel = if orbit_mode { 0. } else { scroll.y * 0.006 };
+        let factor = (wheel + pad.pinch).exp() * zoom;
+        if factor != 1. {
+            let before = s.world(rect, p);
+            s.span = (s.span / factor).clamp(FIT_SPAN / 360., 80.);
+            s.camera += before - s.world(rect, p);
+            s.fitted = false;
+            navigating = true;
+        }
+        navigating |= multi.is_some();
+    } else {
+        s.frame_sheet();
     }
     s.camera = s.camera.clamp(V2::ZERO, V2::from_array(SIZE));
     let cursor = mouse
@@ -808,7 +894,8 @@ fn canvas(ui: &mut Ui, s: &mut Studio, area: Rect, resp: Response, dt: f32) {
     }
     let press =
         resp.contains_pointer() && ui.input(|i| i.pointer.button_pressed(PointerButton::Primary));
-    if let Some(p) = cursor
+    if !navigating
+        && let Some(p) = cursor
         && (press || (s.prev.is_some() && resp.dragged_by(PointerButton::Primary)))
     {
         s.plot = Plot::default();
@@ -841,7 +928,7 @@ fn canvas(ui: &mut Ui, s: &mut Studio, area: Rect, resp: Response, dt: f32) {
         Color32::WHITE,
     );
     if s.section && (s.pinned || s.ticks > 0) {
-        let d = V2::new(s.stock.caliper * 0.0024, 0.);
+        let d = V2::new(s.stock.caliper * 0.0005 * SECTION_ASPECT, 0.);
         let a = s.screen(rect, s.probe - d);
         let b = s.screen(rect, s.probe + d);
         let n = (b - a).normalized().rot90() * 4.;
@@ -849,7 +936,12 @@ fn canvas(ui: &mut Ui, s: &mut Studio, area: Rect, resp: Response, dt: f32) {
             painter.line_segment([pt - n, pt + n], Stroke::new(1.6_f32, RED));
         }
     }
-    if let Some(p) = mouse
+    if rotating || right {
+        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+    } else if orbit_mode && resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::Grab);
+    } else if let Some(p) = mouse
+        && resp.contains_pointer()
         && cursor.is_some()
     {
         ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
@@ -908,9 +1000,12 @@ fn section(ui: &mut Ui, s: &mut Studio, h: f32) {
     );
     let top = area.top() + 18.;
     let w = (area.width() - 60.)
-        .min((area.height() - 18.) * 4.8)
+        .min((area.height() - 18.) * SECTION_ASPECT)
         .max(1.);
-    let r = Rect::from_min_size(pos2(area.center().x - w / 2., top), vec2(w, w / 4.8));
+    let r = Rect::from_min_size(
+        pos2(area.center().x - w / 2., top),
+        vec2(w, w / SECTION_ASPECT),
+    );
     let p = ui.painter();
     let f = FontId::monospace(11.);
     p.text(
@@ -925,7 +1020,7 @@ fn section(ui: &mut Ui, s: &mut Studio, h: f32) {
         Align2::RIGHT_BOTTOM,
         format!(
             "{:.2} mm wide   ·   {:.0} µm deep",
-            s.stock.caliper * 0.0048,
+            s.stock.caliper * 0.001 * SECTION_ASPECT,
             s.stock.caliper
         ),
         f.clone(),
@@ -984,7 +1079,11 @@ fn section(ui: &mut Ui, s: &mut Studio, h: f32) {
             CREAM,
         );
         if response.clicked() || response.dragged() {
-            let point = s.probe + V2::new((offset.x - 0.5) * s.stock.caliper * 0.0048, 0.);
+            let point = s.probe
+                + V2::new(
+                    (offset.x - 0.5) * s.stock.caliper * 0.001 * SECTION_ASPECT,
+                    0.,
+                );
             if !s.micro() {
                 s.inspect(point);
             } else {
@@ -1019,23 +1118,138 @@ mod tests {
             }
         }
     }
+    fn canvas_frame(
+        ctx: &Context,
+        s: &mut Studio,
+        events: Vec<Event>,
+        modifiers: Modifiers,
+        pad: Trackpad,
+    ) -> Rect {
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200., 780.))),
+            events,
+            modifiers,
+            ..default()
+        };
+        let mut area = Rect::NOTHING;
+        let _ = ctx.run(raw, |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::drag());
+                area = rect;
+                canvas(ui, s, rect, resp, DT, pad);
+            });
+        });
+        area
+    }
+    #[test]
+    fn fit_stays_aligned_and_contains_rotated_corners() {
+        let mut s = Studio::new(false);
+        assert_eq!(s.orbit, Orbit::default());
+        for aspect in [0.75, 1.5, 2.1] {
+            s.aspect = aspect;
+            let rect = Rect::from_min_size(Pos2::ZERO, vec2(600. * aspect, 600.));
+            for yaw in [-165., -45., 0., 90., 125.] {
+                for tilt in [-63., 0., 29., 63.] {
+                    s.orbit = Orbit { yaw, tilt };
+                    s.frame_sheet();
+                    for x in [0., SIZE[0]] {
+                        for y in [0., SIZE[1]] {
+                            assert!(rect.shrink(1.).contains(s.screen(rect, V2::new(x, y))));
+                        }
+                    }
+                }
+            }
+        }
+        s.fit();
+        assert_eq!(s.orbit, Orbit::default());
+        assert_eq!(s.camera, V2::from_array(CENTER));
+        assert!((SIZE[0] / s.span) > 0.95);
+    }
+
+    #[test]
+    fn orbit_drags_over_desk_and_paper_do_not_ink() {
+        for (primary_orbit, modifiers, button) in [
+            (true, Modifiers::NONE, PointerButton::Primary),
+            (false, Modifiers::ALT, PointerButton::Primary),
+            (false, Modifiers::NONE, PointerButton::Middle),
+            (false, Modifiers::SHIFT, PointerButton::Secondary),
+        ] {
+            let ctx = Context::default();
+            let mut s = Studio::new(false);
+            s.texture = Some((Handle::default(), TextureId::User(1)));
+            s.orbit_tool = primary_orbit;
+            let input = |s: &mut Studio, event| {
+                canvas_frame(&ctx, s, vec![event], modifiers, Trackpad::default())
+            };
+            for start in [pos2(18., 390.), pos2(600., 390.)] {
+                let finish = start + vec2(80., 64.);
+                let before = s.orbit;
+                input(&mut s, Event::PointerMoved(start));
+                input(
+                    &mut s,
+                    Event::PointerButton {
+                        pos: start,
+                        button,
+                        pressed: true,
+                        modifiers,
+                    },
+                );
+                input(&mut s, Event::PointerMoved(finish));
+                input(
+                    &mut s,
+                    Event::PointerButton {
+                        pos: finish,
+                        button,
+                        pressed: false,
+                        modifiers,
+                    },
+                );
+                assert_ne!(before.yaw, s.orbit.yaw);
+                assert_ne!(before.tilt, s.orbit.tilt);
+                assert!(s.brush.drops.is_empty());
+                assert_eq!(s.camera, V2::from_array(CENTER));
+            }
+        }
+    }
+
+    #[test]
+    fn trackpad_twists_the_scene_and_pinches_at_the_pointer() {
+        let ctx = Context::default();
+        let mut s = Studio::new(false);
+        s.texture = Some((Handle::default(), TextureId::User(1)));
+        let p = pos2(758., 371.);
+        let input = |s: &mut Studio, pad| {
+            canvas_frame(&ctx, s, vec![Event::PointerMoved(p)], Modifiers::NONE, pad)
+        };
+        input(&mut s, Trackpad::default());
+        let rect = input(
+            &mut s,
+            Trackpad {
+                pinch: 0.,
+                twist: 21.,
+            },
+        );
+        assert_eq!(s.orbit.yaw, 21.);
+        let pos = s.world(rect, p);
+        let span = s.span;
+        input(
+            &mut s,
+            Trackpad {
+                pinch: 0.25,
+                twist: 0.,
+            },
+        );
+        assert!(span > s.span);
+        assert!(pos.distance(s.world(rect, p)) < 0.00001);
+        assert!(s.brush.drops.is_empty());
+    }
     #[test]
     fn drag_deposits_and_m_keeps_the_stroke() {
         let ctx = Context::default();
         let mut s = Studio::new(false);
         s.texture = Some((Handle::default(), TextureId::User(1)));
         let input = |events: Vec<Event>, s: &mut Studio| {
-            let raw = RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200., 780.))),
-                events,
-                ..default()
-            };
-            let _ = ctx.run(raw, |ctx| {
-                CentralPanel::default().show(ctx, |ui| {
-                    let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::drag());
-                    canvas(ui, s, rect, resp, DT);
-                });
-            });
+            canvas_frame(&ctx, s, events, Modifiers::NONE, Trackpad::default());
         };
         let a = pos2(600., 390.);
         let b = a + vec2(50., 0.);

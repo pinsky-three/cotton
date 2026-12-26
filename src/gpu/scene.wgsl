@@ -116,7 +116,7 @@ fn deskScene(r:vec3f,eye:vec3f)->vec3f{
     }
     // Brushed brass straightedge. Top, bevel and cast shadow share the
     // same local basis and the graduations use the sheet's mm coordinates.
-    let railDir=normalize(vec2f(-0.056,1.));
+    let railDir=vec2f(0.,1.);
     let railN=vec2f(railDir.y,-railDir.x);
     let rail=vec2f(-1.07,11.);
     let delta=base-rail;
@@ -125,11 +125,13 @@ fn deskScene(r:vec3f,eye:vec3f)->vec3f{
     let face=delta+eye.xy*(rise/eye.z);
     let w=dot(face,railN);
     let shadow=u+rise*dot(railN,sun().xy)/sun().z;
-    if e>0. && w>0. {
-        col*=0.65+0.35*smoothstep(-0.15,0.35,shadow);
-        if u<0. {col=vec3f(0.31,0.21,0.09);}
+    let halfWidth=2.8;
+    if e>0. && abs(w+halfWidth)>halfWidth {
+        let edgeDist=abs(shadow+halfWidth)-halfWidth;
+        col*=0.65+0.35*smoothstep(-0.15,0.35,edgeDist);
+        if abs(u+halfWidth)<halfWidth {col=vec3f(0.31,0.21,0.09);}
     }
-    if w<=0. {
+    if abs(w+halfWidth)<=halfWidth {
         let y=dot(face,railDir)+11.;
         let minor=abs(fract(y+0.5)-0.5);
         let major=abs(fract(y*0.2+0.5)-0.5)*5.;
@@ -149,51 +151,6 @@ fn deskScene(r:vec3f,eye:vec3f)->vec3f{
         if w> -0.13 {col=vec3f(0.99,0.845,0.58)*(0.86+brushing*0.2);}
         if w< -0.25 && (w> -1.18 || (w> -2.36 && major<0.065)){
             col=mix(vec3f(0.12,0.077,0.04),col,smoothstep(0.022,0.053,minor));
-        }
-    }
-    // A black drafting pen resting on the wood. Intersect the sight
-    // ray with each conical section of the turned barrel in 3D.
-    let origin=vec3f(36.96,21.4,1.35-height);
-    let axis=normalize(vec3f(0.32,-1.,0.));
-    let local=vec3f(base,-height)-origin;
-    let axial=dot(local,axis);
-    let t0=dot(eye,axis);
-    let radial=local-axial*axis;
-    let direction=eye-t0*axis;
-    let oc=local+1.35*sun()/sun().z;
-    let h=dot(oc,axis);
-    let dist=length(oc-h*axis);
-    if h>0. && h<45. && e>0. {
-        let width=0.24+1.12*smoothstep(1.,5.,h);
-        col*=1.-0.52*(1.-smoothstep(width-0.47,width+0.43,dist));
-    }
-    if axial> -3. && length(radial.xy)<5. {
-        let ends=array<f32,7>(0.,1.45,1.77,4.8,5.2,12.7,52.);
-        let radii=array<f32,7>(0.12,0.12,0.48,1.16,1.35,1.35,1.35);
-        var best=0.;
-        for(var k=0;k<6;k++){
-            let slope=(radii[k+1]-radii[k])/(ends[k+1]-ends[k]);
-            let rad=radii[k]+slope*(axial-ends[k]);
-            let a=dot(direction,direction)-slope*slope*t0*t0;
-            let b=dot(radial,direction)-slope*t0*rad;
-            let c=dot(radial,radial)-rad*rad;
-            let disc=b*b-a*c;
-            if disc<=0. {continue;}
-            let t=(-b+sqrt(disc))/a;
-            let z=axial+t*t0;
-            if t<best || z<ends[k] || z>ends[k+1] {continue;}
-            best=t;
-            let n=normalize(normalize(radial+direction*t)-axis*slope);
-            let band=dot(n,normalize(sun()+eye));
-            let line=0.68*exp(-pow(abs(band-0.923)*29.,2.));
-            let ndl=sat(dot(n,sun()));
-            if k<4 || abs(z-12.7)<0.17 {
-                col=vec3f(0.20,0.21,0.22)+0.32*ndl+line+0.36*shine(n,eye,24.);
-            }else{
-                let ridges=select(0.,0.04*cos(z*41.),z<12.7);
-                col=vec3f(0.032,0.041,0.058)+0.078*ndl+0.39*line+0.24*shine(n,eye,63.)+ridges;
-                if abs(z-14.)<0.45 {col=vec3f(0.83,0.21,0.05)*(0.38+0.69*ndl)+line;}
-            }
         }
     }
     return col;
