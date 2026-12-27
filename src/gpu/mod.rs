@@ -4,16 +4,28 @@ use crate::model::*;
 use bytemuck::{Pod, Zeroable};
 use std::{collections::HashMap, io::Write, path::Path};
 use wgpu::*;
+pub mod scan;
 pub mod studio;
-pub const WIDTH: u32 = 2048;
-pub const HEIGHT: u32 = 1024;
-pub const SECTION: u32 = 432;
+pub mod works;
+pub const WIDTH: u32 = 4096;
+pub const HEIGHT: u32 = 2048;
+pub const SECTION: u32 = 864;
 pub const LAYERS: usize = 32;
 // Orthographic width at the paper's aspect ratio, with a small border.
 const FIT_SPAN: f32 = SIZE[0] * 1.045;
 const SECTION_ASPECT: f32 = 7.5;
 const NODES: u64 = (W * H * LAYERS) as u64;
 const OUTPUT: u64 = WIDTH as u64 * (HEIGHT + SECTION) as u64 * 4;
+// Keep the ray-traced microscope at its original sample budget.
+const fn frame_size(micro: bool, section: bool) -> [u32; 4] {
+    let scale = if micro { 2 } else { 1 };
+    [
+        0,
+        WIDTH / scale,
+        HEIGHT / scale,
+        if section { SECTION / scale } else { 0 },
+    ]
+}
 const LIMIT: usize = W * H;
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable, Debug)]
@@ -31,7 +43,7 @@ impl Default for Controls {
     fn default() -> Self {
         Self {
             stock: [500., 0.65, 0.5, 0.75],
-            frame: [0, WIDTH, HEIGHT, SECTION],
+            frame: frame_size(false, true),
             camera: [CENTER[0], CENTER[1], FIT_SPAN, 0.],
             horiz: [1., 0., 0., 0.],
             vert: [0., 1., 0., 0.],
@@ -56,7 +68,7 @@ impl Brush {
         let d = self.drops.entry(i).or_default();
         d.id = [i, exact as u32, 0, 0];
         d.ink[pen.alcohol() as usize] += q;
-        d.ink[pen.ink + 2] += q * pen.strength;
+        scan::colour(&mut d.ink, pen.ink, q * pen.strength);
     }
     pub fn stroke(&mut self, pen: Pen, a: Point, b: Point, dt: f32) {
         let d = glam::Vec2::from_array(b) - glam::Vec2::from_array(a);
@@ -156,9 +168,13 @@ impl Engine {
             BufferUsages::INDIRECT | BufferUsages::COPY_DST,
         );
         let doses = buffer("nib", LIMIT as u64 * 48, usage);
+        let [_, lens_width, lens_height, lens_section] = frame_size(true, true);
+        let rays = (WIDTH * SECTION).max(lens_width * (lens_height + lens_section));
         let out = buffer(
             "viewport",
-            OUTPUT * 5 + 4 * (960000 + 15000),
+            // RGBA, flattened sheet and dirty flags, then four words per
+            // ray. Desk mode only needs rays for the section.
+            OUTPUT + 4 * (960000 + 15000) + 16 * u64::from(rays),
             usage | BufferUsages::COPY_SRC,
         );
         let entries: Vec<_> = (0..9)
@@ -215,9 +231,11 @@ impl Engine {
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("Cotton"),
             source: ShaderSource::Wgsl(
-                concat!(
+                format!(
+                    "const IMAGE = {}u;\n{}\n{}\n{}",
+                    OUTPUT / 4,
+                    include_str!("cotton.wgsl"),
                     include_str!("transport.wgsl"),
-                    "\n",
                     include_str!("scene.wgsl")
                 )
                 .into(),
@@ -290,12 +308,15 @@ impl Engine {
     ) {
         // Cache only geometric ray hits. Changing chemistry or lighting
         // still samples and shades the latest ink on every visible fibre.
-        if let Some(old) = self.cached.filter(|c| c.stock[0] == params.stock[0]) {
+        if let Some(old) = self
+            .cached
+            .filter(|c| c.stock[0] == params.stock[0] && c.frame == params.frame)
+        {
             params.view[2] = (old.camera == params.camera
                 && old.horiz == params.horiz
                 && old.vert[..3] == params.vert[..3]
                 && old.view[0] == params.view[0]) as u8 as f32;
-            params.view[3] = (old.frame[3] > 0 && old.probe[..3] == params.probe[..3]) as u8 as f32;
+            params.view[3] = (old.probe[..3] == params.probe[..3]) as u8 as f32;
         }
         self.pending = params;
         params.frame[0] = doses.len() as u32;
@@ -315,14 +336,15 @@ impl Engine {
             self.phase = 1 - self.phase;
         }
     }
-    fn render(&mut self, enc: &mut CommandEncoder, section: u32) {
+    fn render(&mut self, enc: &mut CommandEncoder) {
+        let [_, width, height, section] = self.pending.frame;
         self.cached = Some(self.pending);
         self.dispatch(enc, &self.flatten, Some([150, 100, 1]));
         enc.clear_buffer(&self.out, OUTPUT + 4 * 960000, Some(4 * 15000));
         self.dispatch(
             enc,
             &self.draw,
-            Some([WIDTH / 8, (HEIGHT + section) / 8, 1]),
+            Some([width / 8, (height + section) / 8, 1]),
         );
     }
     fn read(&self, d: &Device, q: &Queue, mut enc: CommandEncoder, bytes: u64) -> Vec<u8> {
@@ -339,8 +361,7 @@ impl Engine {
         staging.slice(..).get_mapped_range().to_vec()
     }
 }
-pub fn proof(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    std::fs::create_dir_all(dir)?;
+fn proof_device() -> Result<(Device, Queue), Box<dyn std::error::Error>> {
     let instance = Instance::default();
     let adapter = futures_lite::future::block_on(
         instance.request_adapter(&RequestAdapterOptions::default()),
@@ -350,6 +371,11 @@ pub fn proof(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
         required_limits: adapter.limits(),
         ..Default::default()
     }))?;
+    Ok((d, q))
+}
+pub fn proof(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    std::fs::create_dir_all(dir)?;
+    let (d, q) = proof_device()?;
     let mut engine = Engine::new(&d, &q);
     let mut csv = std::io::BufWriter::new(std::fs::File::create(dir.join("depth.csv"))?);
     writeln!(
@@ -457,11 +483,13 @@ pub fn proof(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                     0.
                 };
                 controls.horiz[3] = mode;
+                controls.frame = frame_size(mode != 0., true);
+                let [_, width, height, section] = controls.frame;
                 controls.camera[2] = if mode == 0. { FIT_SPAN } else { 0.82 };
                 let mut enc = d.create_command_encoder(&Default::default());
                 engine.encode(&mut enc, &q, controls, &[], 0);
-                engine.render(&mut enc, SECTION);
-                let rgba = engine.read(&d, &q, enc, OUTPUT);
+                engine.render(&mut enc);
+                let rgba = engine.read(&d, &q, enc, u64::from(width * (height + section) * 4));
                 let rgb: Vec<_> = rgba
                     .as_chunks::<4>()
                     .0
@@ -471,8 +499,8 @@ pub fn proof(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 crate::render::save_size(
                     &dir.join(format!("{trial}-{name}-{t}.png")),
                     &rgb,
-                    WIDTH as usize,
-                    (HEIGHT + SECTION) as usize,
+                    width as usize,
+                    (height + section) as usize,
                 )?;
             }
         }

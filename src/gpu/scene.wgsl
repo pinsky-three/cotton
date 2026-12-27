@@ -1,19 +1,12 @@
 // Linear distances in mm. The writing surface is z=0 and the wood sits at -caliper.
-const IMAGE=2981888u; // 2048 x 1456
 const DIRTY=IMAGE+AREA;
 const WHITE=vec3f(0.994,0.983,0.954);
 fn sat(x:f32)->f32{return clamp(x,0.,1.);}
 fn dot2(p:vec2f)->f32{return dot(p,p);}
-fn noise(p:vec2f)->f32{
-    let n=vec2i(floor(p));
-    let r=fract(p);let t=r*r*(3.-2.*r);
-    let k=u32(n.x)+u32(n.y)*13271u;
-    return mix(mix(rand(k),rand(k+1u),t.x),mix(rand(k+13271u),rand(k+13272u),t.x),t.y);
-}
 fn absorption(a:vec2f,b:vec4f)->vec3f{
     return a.x*vec3f(0.98,1.01,1.)+a.y*vec3f(0.78,0.49,0.125)
-    +b.x*vec3f(0.009,0.225,0.42)+b.y*vec3f(0.292,0.086,0.016)
-    +b.z*vec3f(0.024,0.092,0.401)+b.w*vec3f(0.033,0.70,0.385);
+    +b.x*vec3f(0.004,0.225,0.42)+b.y*vec3f(0.292,0.086,0.016)
+    +b.z*vec3f(0.024,0.080,0.420)+b.w*vec3f(0.033,0.70,0.385);
 }
 fn transmit(tau:vec3f)->vec3f {
     return pow(vec3f(0.0035)+0.9965*exp(-tau),vec3f(0.454545));
@@ -33,9 +26,14 @@ fn flatten(@builtin(global_invocation_id) g:vec3u,@builtin(workgroup_id) tile:ve
         b+=weight*(m.b+f.b);
         weight*=exp(-dz()*10.);
     }
-    let tau=absorption(a.zw,b);
+    // A carbon trace masks part of the underlying wash but continues
+    // to scatter light. Retain a warm reflectance floor at high coverage.
+    let wash=transmit(absorption(vec2f(0.,a.w),b));
+    let cover=1.-exp(-0.30*a.z);
+    let carbon=vec3f(0.423,0.391,0.411)*(0.68+0.32*wash);
+    let reflected=mix(wash,carbon,cover);
     let moisture=sat(0.12*a.x+0.045*a.y);
-    pixels[IMAGE+id]=pack4x8unorm(vec4f(1.-transmit(tau)*(1.-0.074*moisture),moisture));
+    pixels[IMAGE+id]=pack4x8unorm(vec4f(1.-reflected*(1.-0.074*moisture),moisture));
 }
 fn flat(xy:vec2i)->vec4f{
     let p=vec2u(clamp(xy,vec2i(0),vec2i(1199,799)));
@@ -68,18 +66,47 @@ fn edge(p:vec2f)->f32{
     let a=select(p.x,p.y,d.x>d.y);
     return max(d.x,d.y)+0.10*(noise(vec2f(a*3.,1.))-0.5)+0.088*(noise(vec2f(a*22.,2.))-0.5)+0.042*(noise(p*67.)-0.5);
 }
-fn tooth(p:vec2f)->f32{
-    return noise(p*3.9)+0.53*noise(p*9.8)+0.32*noise(p*22.)+0.13*noise(p*52.);
+// Scattering is local to the writing surface. A short diffuse tail keeps
+// the core legible even when the nib is only a few transport cells wide.
+fn diffuseInk(p:vec2f)->vec4f{
+    let x=vec2f(PITCH,0.);
+    let y=x.yx;
+    let edges=paperColor(p+x)+paperColor(p-x)+paperColor(p+y)+paperColor(p-y);
+    return 0.48*paperColor(p)+0.13*edges;
 }
 fn paper(p:vec2f,v:vec3f)->vec3f{
-    let c=paperColor(p);
+    let rough=ctl.stock.w;
+    let g=grain(p);
+    let offset=vec2f(grain(p+vec2f(8.,6.)),grain(p+vec2f(3.,9.)));
+    let pitch=ctl.camera.z/(min(1.5,ctl.view.x)*f32(ctl.frame.z));
+    let fine=1.-smoothstep(0.008,0.023,pitch);
+    let pores=noise(p*64.)-0.5;
+    let torn=vec2f(noise(p*31.),noise(p*39.))-0.5;
+    let q=p+rough*(offset*0.124+0.041*torn+fine*0.021*pores);
+    let c=diffuseInk(q);
     let h=tooth(p);
-    let n=normalize(vec3f((h-tooth(p+vec2f(0.022,0.)))*1.55*ctl.stock.w,(h-tooth(p+vec2f(0.,0.022)))*1.55*ctl.stock.w,1.));
-    let lit=0.766+0.29*sat(dot(n,sun()))+0.032*(h-0.9)+0.056*(noise(p*78.)-0.5);
+    let n=normalize(vec3f((h-tooth(p+vec2f(0.022,0.)))*rough,(h-tooth(p+vec2f(0.,0.022)))*rough,1.));
+    let bent=p+0.083*vec2f(noise(p*3.7),noise(p*4.5));
+    let fibres=lint(bent,vec2f(0.287,0.958),0.89,17u)
+              +0.85*lint(bent,vec2f(0.47,0.883),0.49,61u)
+              +0.84*lint(bent,vec2f(0.93,0.368),0.37,917u)
+              +0.68*lint(bent,vec2f(-0.76,0.65),0.31,237u);
+    let detail=fine*(0.055*fibres+0.019*pores)+0.019*torn.x;
+    let bundles=noise(vec2f((bent.x-0.37*bent.y)*9.,bent.y*1.8))
+        +0.69*noise(vec2f((bent.y-0.6*bent.x)*15.,bent.x*4.))-0.845;
+    let lit=0.756+0.29*sat(dot(n,sun()))+rough*(0.117*g+detail+0.114*bundles+0.079*(noise(bent*2.9)-0.5));
     let spec=shine(n,v,50.);
-    let pigment=(1.-c.rgb)*(1.+(h-1.)*0.13*c.r);
+    let coverage=max(c.r,max(c.g,c.b));
+    let dark=min(c.r,min(c.g,c.b));
+    // Gaps in opaque pigment expose raised fibres. Translucent dye
+    // leaves the underlying relief visible throughout the stroke.
+    let tuft=noise(bent*19.)-0.5;
+    let skips=smoothstep(0.08,0.47,tuft+0.48*torn.x)-0.23;
+    let deposit=rough*(coverage*(0.15*g+0.13*offset.y+0.74*detail+0.091*tuft+0.080*bundles)
+                      +dark*(0.186*skips+fine*(0.105*pores+0.058*fibres)));
+    let pigment=(1.-c.rgb)*lit+deposit;
     let rim=0.96+0.04*smoothstep(0.,0.075,-edge(p));
-    return WHITE*pigment*lit*rim+vec3f(c.a*(0.016+0.20*spec));
+    return WHITE*pigment*rim+vec3f(c.a*(0.016+0.20*spec));
 }
 // Distance to an engraved numeral in the brass scale.
 fn engraving(p:vec2f,digit:u32)->f32{
@@ -301,7 +328,9 @@ fn crossSection(uv:vec2f,o:u32)->vec3f{
 fn scene(@builtin(global_invocation_id) gid:vec3u){
     let size=vec2f(ctl.frame.yz);
     let pix=vec2f(gid.xy)+0.5;
-    let o=DIRTY+TILES+(gid.y*ctl.frame.y+gid.x)*4u;
+    // Section hits precede the lens cache. The desk casts no main-view rays.
+    let row=select(gid.y+ctl.frame.w,gid.y-ctl.frame.z,gid.y>=ctl.frame.z);
+    let o=DIRTY+TILES+(row*ctl.frame.y+gid.x)*4u;
     var col=vec3f(0.);
     if gid.y>=ctl.frame.z {
         col=crossSection(vec2f(pix.x/size.x,(pix.y-size.y)/f32(ctl.frame.w)),o);

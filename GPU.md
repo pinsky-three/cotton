@@ -6,13 +6,15 @@ The default Bevy window opens a 36 × 24 mm cotton sample on a walnut drafting d
 | --- | --- |
 | ![Indigo stroke](proofs/gpu/desktop.png) | ![Indigo on fibres](proofs/gpu/microscope.png) |
 
+[Scan studies, neutral light and measured swatches](SCANS.md)
+
 ## Try the studio
 
-Run `cargo run --locked` from `cotton`. Run `cargo run --locked -- --microscope` for a 96 pL indigo pulse at quarter speed. The desktop build requires the adjacent Pinsky projects and a GPU able to bind a 983,040,000-byte storage buffer. The current implementation uses approximately 3.3 GB of device buffers plus the window and rendering overhead. Run `cargo run --locked -- --cpu` for the earlier CPU model.
+Run `cargo run --locked` from `cotton`. Run `cargo run --locked -- --microscope` for a 96 pL indigo pulse at quarter speed. The desktop build requires the adjacent Pinsky projects and a GPU able to bind a 983,040,000-byte storage buffer. The current implementation uses approximately 3.4 GB of device buffers plus the window and rendering overhead. Run `cargo run --locked -- --cpu` for the earlier CPU model.
 
 | Action | Control |
 | --- | --- |
-| Draw or hold the nib still | Left-drag on the sheet. Select Hairline, Technical, Fountain or Marker and choose any swatch. Carbon and indigo use water. The other four colours use alcohol. Load zero gives clear carrier. |
+| Draw or hold the nib still | Left-drag on the sheet. Select Hairline, Technical, Fountain or Marker and choose any swatch. Carbon and indigo use water. The four other base colours and the Olive, Peach and Orange marker blends use the alcohol model. Load zero gives clear carrier. |
 | Deposit a known volume | Select Drop and click, or use Dose centre. A paused drop waits on the writing face until the next step. Freehand strokes require playback. |
 | Inspect a stroke | M under the pointer, or Fibres at the section centre. Scroll or pinch to zoom up to 360× relative to Fit. Right-drag to pan. |
 | [Orbit the scene](proofs/gpu/orbit.png) | Press **O** and drag or swipe with two fingers over the paper or wood. Drag sideways to rotate and vertically to tilt. Press **O** again to draw. In drawing mode, hold Option (Alt) and drag, middle-drag, or hold Shift and right-drag for a temporary orbit. A two-finger twist rotates the scene directly on macOS. |
@@ -20,8 +22,10 @@ Run `cargo run --locked` from `cotton`. Run `cargo run --locked -- --microscope`
 | Inspect a layer | The lower view spans 3.75 mm at 500 µm thickness. It follows the last mark unless pinned. Click or drag inside it to position the cut. The depth slider, Front and Back face are available in the microscope. Uncheck Pin to follow new ink. |
 | Watch transport | Space pauses playback. +8 ms advances one 1/120 s step. Choose 0.05× for slow motion. In the lens and section, Liquid shows mobile solvent, Wall shows absorbed water and Fixed shows retained colour. The cyan-to-gold diagnostic scale is logarithmic. |
 | Move the light | Daylight, Raking and Golden set the azimuth, elevation, warmth, exposure and window shade. The Window slider sets the strength of the soft shadow cast across the desk. |
-| Compare patterns | Plot study clears the current sheet and runs one of eight paths. Contours combines broad marker passes with carbon curves. Overprint follows the colour studies in [the reference notes](MODEL.md#studio-colour-and-line-references). |
+| Compare patterns | Plot study clears the current sheet and runs a selected path. Contours combines broad marker passes with carbon curves. Overprint follows the colour studies in [the reference notes](MODEL.md#studio-colour-and-line-references). |
 | Save the view | Export PNG writes the current scene and visible section to `exports/` without UI overlays. |
+
+The desk renders at 4,096 × 2,048 with an optional 4,096 × 864 section. The microscope keeps its 2,048 × 1,024 ray budget and 2,048 × 432 section. The window fits these buffers to the available view. The red section markers appear while the pointer is over the sheet.
 
 The brass ruler is part of the desk. The pointer deposits on the writing face even while inspecting a cut or the underside. The back view looks into the sheet from the far face and preserves the X–Y orientation for comparison. Changing the caliper requires a clear sheet.
 

@@ -38,13 +38,6 @@ struct Tiles {
 @group(0) @binding(7) var<storage,read> doses:array<Dose>;
 @group(0) @binding(8) var<storage,read_write> pixels:array<u32>;
 
-fn hash(n:u32)->u32 {
-    var h=n*0x9e3779b9u;
-    h=(h^(h>>16u))*0x7feb352du;
-    h=(h^(h>>15u))*0x846ca68bu;
-    return h^(h>>16u);
-}
-fn rand(n:u32)->f32 {return f32(hash(n)>>8u)*(1./16777216.);}
 fn idx(p:vec3u)->u32 {return p.x+W*p.y+AREA*p.z;}
 fn valid(p:vec3i)->bool {return all(p>=vec3i(0)) && all(p<vec3i(1200,800,32));}
 fn dz()->f32 {return ctl.stock.x*0.001/f32(Z);}

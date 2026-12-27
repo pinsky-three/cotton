@@ -16,6 +16,14 @@ cargo run --locked
 
 The initial Cotton build used [Axioms c6b2598](https://github.com/pinsky-three/axioms/tree/c6b2598a3082f4edbb240c0d1292c843bb551c5a) and [Pinsky Type 7a07bf8](https://github.com/pinsky-three/pinsky-type/tree/7a07bf8ab66638cdc42cc016fa4148558e8f3823).
 
+## Full-sheet artwork benchmarks
+
+Run `cargo run --locked -- --art-studio` to inspect the two synthetic sheets or replay a selected area on the wet volume. Press **Space** to animate a print or scrub the timeline to inspect a stroke. Export both MP4s with `cargo run --locked -- --art-animation exports/works` (requires FFmpeg with libx264). See [rendering and comparison instructions](ART.md).
+
+## Inspect the scan studies
+
+Run `cargo run --locked -- --scan-study` or choose **Scan study** in the toolbar. **Plot study → Peach return** and **Scan swatches** offer two more comparisons. [Reference measurements and limits](SCANS.md)
+
 ## Draw on the GPU sheet
 
 Run `cargo run --locked` from this directory to open a blank sheet on the walnut desk. Drag on the paper and watch the section below. Press **M** over the mark or click **Fibres**. Click anywhere in the section to inspect that depth, or choose **Back face** in the microscope. Press **M** again to return to the desk.

@@ -12,6 +12,8 @@ mod study;
 mod upload;
 mod volume;
 
+#[cfg(feature = "desktop")]
+use gpu::studio::Start;
 use model::*;
 use render::*;
 use std::{fs, io::Write, path::Path};
@@ -21,18 +23,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
         #[cfg(feature = "desktop")]
+        [flag, dir] if flag == "--art-animation" => gpu::works::animate(Path::new(dir))?,
+        #[cfg(feature = "desktop")]
+        [flag, dir] if flag == "--art-proof" || flag=="--art-preview" => gpu::works::proof(Path::new(dir), flag=="--art-proof")?,
+        #[cfg(feature = "desktop")]
+        [flag, dir] if flag == "--scan-proof" => gpu::scan::proof(Path::new(dir))?,
+        #[cfg(feature = "desktop")]
         [flag, dir] if flag == "--gpu-proof" => gpu::proof(Path::new(dir))?,
         [flag, dir] if flag == "--micro-proof" => microscope::proof(Path::new(dir))?,
         [flag, dir] if flag == "--proof" => proof(Path::new(dir))?,
         #[cfg(feature = "desktop")]
-        [] => gpu::studio::run(false),
+        [flag] if flag=="--art-studio"=>gpu::studio::run(Start::Art),
         #[cfg(feature = "desktop")]
-        [flag] if flag == "--microscope" => gpu::studio::run(true),
+        [] => gpu::studio::run(Start::Desk),
+        #[cfg(feature = "desktop")]
+        [flag] if flag == "--microscope" => gpu::studio::run(Start::Microscope),
+        #[cfg(feature = "desktop")]
+        [flag] if flag == "--scan-study" => gpu::studio::run(Start::ScanStudy),
         #[cfg(feature = "desktop")]
         [flag] if flag == "--cpu" => desktop::run(false),
         #[cfg(feature = "desktop")]
         [flag] if flag == "--cpu-microscope" => desktop::run(true),
-        _ => return Err("Usage: cotton [--microscope | --gpu-proof DIR | --cpu | --cpu-microscope | --proof DIR | --micro-proof DIR]".into()),
+        _ => return Err("Usage: cotton [--microscope | --gpu-proof DIR | --art-studio | --art-proof DIR | --art-preview DIR | --art-animation DIR | --scan-proof DIR | --scan-study | --cpu | --cpu-microscope | --proof DIR | --micro-proof DIR]".into()),
     }
     Ok(())
 }

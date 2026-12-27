@@ -35,13 +35,13 @@ struct Move {
 pub struct Plot(VecDeque<Move>);
 
 impl Plot {
-    fn line(&mut self, pen: Pen, a: Point, b: Point, speed: f32) {
+    pub(crate) fn line(&mut self, pen: Pen, a: Point, b: Point, speed: f32) {
         let seconds = (a[0] - b[0]).hypot(a[1] - b[1]) / speed;
         if seconds > 1e-7 {
             self.0.push_back(Move { a, b, pen, seconds });
         }
     }
-    fn path(&mut self, pen: Pen, points: impl Iterator<Item = Point>, speed: f32) {
+    pub(crate) fn path(&mut self, pen: Pen, points: impl Iterator<Item = Point>, speed: f32) {
         let mut prev = None;
         for p in points {
             if let Some(q) = prev {

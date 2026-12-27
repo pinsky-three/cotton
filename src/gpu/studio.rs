@@ -1,6 +1,7 @@
 //! Drawing and inspection on one GPU-resident sheet.
+use super::works::{PIECES, Print, animation};
 use super::{
-    Brush, Controls, Dose, Engine, FIT_SPAN, HEIGHT, LAYERS, SECTION, SECTION_ASPECT, WIDTH,
+    Brush, Controls, Dose, Engine, FIT_SPAN, HEIGHT, LAYERS, SECTION, SECTION_ASPECT, WIDTH, scan,
 };
 use crate::{
     model::*,
@@ -35,6 +36,7 @@ const BASE: Color32 = Color32::from_rgb(224, 221, 211);
 struct Packet {
     image: AssetId<Image>,
     serial: u64,
+    artwork: Option<ArtView>,
     params: Controls,
     ticks: u32,
     clear: bool,
@@ -49,6 +51,7 @@ fn render(
     queue: Res<RenderQueue>,
     mut engine: Local<Option<Engine>>,
     mut last: Local<u64>,
+    mut prints: Local<[Option<Print>; 2]>,
 ) {
     if packet.serial == *last {
         return;
@@ -57,32 +60,66 @@ fn render(
         return;
     };
     let d = device.wgpu_device();
+    if let Some(view) = packet.artwork {
+        let piece = &PIECES[view.index];
+        let height = HEIGHT + SECTION;
+        let print = prints[view.index].get_or_insert_with(|| Print::new(d, piece, WIDTH, height));
+        let mut enc = d.create_command_encoder(&default());
+        print.progress = animation::progress(view.seconds);
+        print.draw(
+            &queue,
+            &mut enc,
+            piece,
+            [WIDTH, height],
+            view.centre - view.extent * 0.5,
+            view.extent / V2::new(WIDTH as f32, height as f32),
+        );
+        enc.copy_buffer_to_texture(
+            wgpu::TexelCopyBufferInfo {
+                buffer: &print.out,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(WIDTH * 4),
+                    rows_per_image: None,
+                },
+            },
+            image.texture.as_image_copy(),
+            wgpu::Extent3d {
+                width: WIDTH,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit([enc.finish()]);
+        *last = packet.serial;
+        return;
+    }
     let gpu = engine.get_or_insert_with(|| Engine::new(d, &queue));
     let mut enc = d.create_command_encoder(&default());
     if packet.clear {
         gpu.clear(&mut enc);
     }
     gpu.encode(&mut enc, &queue, packet.params, &packet.doses, packet.ticks);
-    let section = packet.params.frame[3];
-    gpu.render(&mut enc, section);
+    let [_, width, height, section] = packet.params.frame;
+    gpu.render(&mut enc);
     enc.copy_buffer_to_texture(
         wgpu::TexelCopyBufferInfo {
             buffer: &gpu.out,
             layout: wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(WIDTH * 4),
+                bytes_per_row: Some(width * 4),
                 rows_per_image: None,
             },
         },
         image.texture.as_image_copy(),
         wgpu::Extent3d {
-            width: WIDTH,
-            height: HEIGHT + section,
+            width,
+            height: height + section,
             depth_or_array_layers: 1,
         },
     );
     if packet.export {
-        let bytes = gpu.read(d, &queue, enc, (WIDTH * (HEIGHT + section) * 4) as u64);
+        let bytes = gpu.read(d, &queue, enc, (width * (height + section) * 4) as u64);
         let result = packet.result.clone();
         let aspect = packet.params.view[0];
         std::thread::spawn(move || {
@@ -90,17 +127,19 @@ fn render(
             // The two viewports are stretched independently by egui. Restore
             // their physical aspect ratios when exporting the raw GPU rows.
             export_rows(
+                width as usize,
                 &mut rgb,
                 &bytes,
-                (WIDTH as f32 / aspect).round().clamp(1., 4096.) as usize,
-                HEIGHT as usize,
+                (width as f32 / aspect).round().clamp(1., 4096.) as usize,
+                height as usize,
             );
             if section > 0 {
                 export_rows(
+                    width as usize,
                     &mut rgb,
-                    &bytes[(WIDTH * HEIGHT * 4) as usize..],
-                    (WIDTH as f32 / SECTION_ASPECT).round() as usize,
-                    SECTION as usize,
+                    &bytes[(width * height * 4) as usize..],
+                    (width as f32 / SECTION_ASPECT).round() as usize,
+                    section as usize,
                 );
             }
             let name = format!(
@@ -116,8 +155,8 @@ fn render(
                 crate::render::save_size(
                     &dir.join(&name),
                     &rgb,
-                    WIDTH as usize,
-                    rgb.len() / (3 * WIDTH as usize),
+                    width as usize,
+                    rgb.len() / (3 * width as usize),
                 )
             };
             *result.lock().unwrap() =
@@ -129,9 +168,9 @@ fn render(
     *last = packet.serial;
 }
 
-fn export_rows(rgb: &mut Vec<u8>, rgba: &[u8], rows: usize, height: usize) {
-    let pitch = WIDTH as usize * 4;
-    rgb.reserve(rows * WIDTH as usize * 3);
+fn export_rows(width: usize, rgb: &mut Vec<u8>, rgba: &[u8], rows: usize, height: usize) {
+    let pitch = width * 4;
+    rgb.reserve(rows * width * 3);
     for y in 0..rows {
         let row =
             ((y as f32 + 0.5) * height as f32 / rows as f32 - 0.5).clamp(0., (height - 1) as f32);
@@ -183,6 +222,7 @@ struct Studio {
     export: bool,
     preview: bool,
     marked: bool,
+    artwork: Option<ArtView>,
 }
 impl Studio {
     fn new(micro: bool) -> Self {
@@ -222,6 +262,7 @@ impl Studio {
             export: false,
             preview: micro,
             marked: false,
+            artwork: None,
         };
         if micro {
             s.inspect(s.camera);
@@ -286,6 +327,40 @@ impl Studio {
         self.pinned = false;
         self.plot = Plot::new(study, self.pen, 2000. / 60.);
     }
+    fn scan_light(&mut self) {
+        self.azimuth = -130.;
+        self.elevation = 44.;
+        self.warmth = 0.;
+        self.brightness = 1.;
+        self.shade = 0.;
+    }
+    fn scan_study(&mut self, plot: Plot, field_mm: f32) {
+        self.reset();
+        self.fit();
+        self.scan_light();
+        self.drop = false;
+        self.channel = 0;
+        self.fitted = false;
+        self.probe = self.camera;
+        self.pinned = true;
+        self.span = field_mm * 1.5;
+        self.rate = 1.;
+        self.paused = false;
+        self.pen = PENS[0];
+        self.plot = plot;
+    }
+    fn junction(&mut self) {
+        self.scan_study(scan::junction(), 8.);
+        // Leave the probe on the crossing while bringing both bands into view.
+        self.camera.x = scan::CROP_CENTRE[0];
+    }
+    fn frame_bands(&mut self) {
+        self.fit();
+        self.camera = V2::from_array(scan::CROP_CENTRE);
+        let [w, h] = scan::CROP_SIZE;
+        self.span = h.max(w / self.aspect) * self.aspect.min(1.5);
+        self.fitted = false;
+    }
     fn micro(&self) -> bool {
         self.span <= 1.8
     }
@@ -305,7 +380,7 @@ impl Studio {
         };
         Controls {
             stock: [p.caliper, p.sizing, p.humidity, p.tooth],
-            frame: [0, WIDTH, HEIGHT, if self.section { SECTION } else { 0 }],
+            frame: super::frame_size(self.micro(), self.section),
             camera: [self.camera.x, self.camera.y, self.span, clip],
             horiz: [u.x, u.y, u.z, self.micro() as u8 as f32],
             vert: [v.x, v.y, v.z, self.channel as f32],
@@ -344,7 +419,226 @@ impl Studio {
     }
 }
 
-pub fn run(micro: bool) {
+#[derive(Clone, Copy, PartialEq)]
+struct ArtView {
+    index: usize,
+    centre: V2,
+    extent: V2,
+    zoom: f32,
+    patch: bool,
+    seconds: f32,
+    playing: bool,
+}
+impl ArtView {
+    fn new(index: usize) -> Self {
+        let extent = PIECES[index].extent();
+        Self {
+            index,
+            centre: extent * 0.5,
+            extent,
+            zoom: 1.,
+            patch: false,
+            seconds: animation::DURATION,
+            playing: false,
+        }
+    }
+
+    fn fit(&mut self) {
+        self.zoom = 1.;
+        self.centre = PIECES[self.index].extent() * 0.5;
+    }
+
+    fn toggle_play(&mut self) {
+        if self.seconds >= animation::DURATION {
+            self.seconds = 0.;
+        }
+        self.playing = !self.playing;
+    }
+
+    fn advance(&mut self, dt: f32) {
+        if self.playing {
+            self.seconds = (self.seconds + dt).min(animation::DURATION);
+            self.playing = self.seconds < animation::DURATION;
+        }
+    }
+}
+fn gallery(ctx: &Context, s: &mut Studio, frame: &mut Packet, pad: Trackpad, dt: f32) {
+    let mut view = s.artwork.unwrap();
+    view.advance(dt);
+    let mut back = false;
+    let mut replay = false;
+    let mut scale = 1.;
+    TopBottomPanel::top("art_header")
+        .frame(
+            Frame::new()
+                .fill(BLACK)
+                .inner_margin(Margin::symmetric(16, 10)),
+        )
+        .show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(RED, RichText::new("///").size(20.).strong());
+                ui.label(
+                    RichText::new("COTTON    /    DRY PRINTS")
+                        .monospace()
+                        .color(CREAM)
+                        .size(16.),
+                );
+                for (i, label) in ["01   Bands", "02   Contours"].iter().enumerate() {
+                    let text =
+                        RichText::new(*label).color(if i == view.index { BLACK } else { CREAM });
+                    if ui.selectable_label(i == view.index, text).clicked() {
+                        view = ArtView::new(i);
+                    }
+                }
+                ui.add_space(12.);
+                if ui.button("−").clicked() {
+                    scale = 0.67;
+                }
+                if ui.button("+").clicked() {
+                    scale = 1.5;
+                }
+                if ui.button("Fit").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                    view.fit();
+                }
+                ui.label(
+                    RichText::new(format!("{:.1}×", view.zoom))
+                        .monospace()
+                        .color(CREAM),
+                );
+                if ui.button("Studio").clicked() {
+                    back = true;
+                }
+            });
+        });
+    TopBottomPanel::bottom("art_footer")
+        .frame(
+            Frame::new()
+                .fill(CREAM)
+                .inner_margin(Margin::symmetric(16, 9)),
+        )
+        .show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .checkbox(&mut view.patch, "Select 36 × 24 mm patch")
+                    .changed()
+                {
+                    view.playing = false;
+                    view.seconds = animation::DURATION;
+                }
+                if view.patch {
+                    if ui.button("Clear sheet & replay patch").clicked() {
+                        replay = true;
+                    }
+                    ui.label("Approximate colours · six ink channels");
+                } else {
+                    ui.separator();
+                    let label = if view.playing {
+                        "Pause"
+                    } else if view.seconds >= animation::DURATION {
+                        "Animate"
+                    } else {
+                        "Play"
+                    };
+                    if ui.button(label).on_hover_text("Space").clicked() {
+                        view.toggle_play();
+                    }
+                    ui.spacing_mut().slider_width = 190.;
+                    let scrub = ui.add(
+                        Slider::new(&mut view.seconds, 0.0..=animation::DURATION)
+                            .show_value(false)
+                            .smart_aim(false),
+                    );
+                    if scrub.changed() || scrub.dragged() {
+                        view.playing = false;
+                    }
+                    if !ctx.wants_keyboard_input() && ui.input(|i| i.key_pressed(Key::Space)) {
+                        view.toggle_play();
+                    }
+                    ui.monospace(format!(
+                        "{:04.1} / {:.0} s",
+                        view.seconds,
+                        animation::DURATION
+                    ));
+                    if ui.button("Finish").clicked() {
+                        view.seconds = animation::DURATION;
+                        view.playing = false;
+                    }
+                    ui.separator();
+                    ui.label("Drag to pan   ·   Scroll or pinch to zoom   ·   Double-click to fit");
+                }
+            });
+        });
+    let piece = &PIECES[view.index];
+    CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
+        let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::drag());
+        let size = V2::new(rect.width(), rect.height());
+        let fit = (piece.extent() / size).max_element() * 1.045;
+        let before = fit / view.zoom;
+        let mut anchor = V2::ZERO;
+        if let Some(p) = response.hover_pos() {
+            let d = p - rect.center();
+            anchor = V2::new(d.x, d.y);
+            scale *= (ui.input(|i| i.smooth_scroll_delta.y) * 0.006 + pad.pinch).exp()
+                * ui.input(|i| i.zoom_delta());
+        }
+        view.zoom = (view.zoom * scale).clamp(1., 100.);
+        let step = fit / view.zoom;
+        let drag = response.drag_delta();
+        view.centre += anchor * (before - step) - V2::new(drag.x, drag.y) * step;
+        view.centre = view.centre.clamp(V2::ZERO, piece.extent());
+        if response.double_clicked() {
+            view.fit();
+        }
+        view.extent = size * (fit / view.zoom);
+        let painter = ui.painter_at(rect);
+        painter.image(
+            s.texture.as_ref().unwrap().1,
+            rect,
+            Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+            Color32::WHITE,
+        );
+        if view.patch {
+            let mm = piece.mm() * fit / view.zoom;
+            painter.rect_stroke(
+                Rect::from_center_size(rect.center(), vec2(SIZE[0] / mm, SIZE[1] / mm)),
+                0.,
+                Stroke::new(1.5_f32, RED),
+                StrokeKind::Outside,
+            );
+        }
+        response.on_hover_cursor(CursorIcon::Grab);
+    });
+    if back || replay {
+        if replay {
+            s.scan_study(piece.replay(view.centre), 24.);
+            s.section = true;
+            s.pinned = false;
+            s.rate = 2.;
+        }
+        s.artwork = None;
+        return;
+    }
+    s.artwork = Some(view);
+    if frame.artwork != Some(view) {
+        frame.artwork = Some(view);
+        frame.serial += 1;
+    }
+}
+pub enum Start {
+    Art,
+    Desk,
+    Microscope,
+    ScanStudy,
+}
+
+pub fn run(start: Start) {
+    let mut studio = Studio::new(matches!(start, Start::Microscope));
+    if matches!(start, Start::ScanStudy) {
+        studio.junction();
+    }
+    if matches!(start, Start::Art) {
+        studio.artwork = Some(ArtView::new(0));
+    }
     let mut app = App::new();
     app.add_plugins(DefaultPlugins.set(WindowPlugin {
         primary_window: Some(Window {
@@ -357,7 +651,7 @@ pub fn run(micro: bool) {
     .add_plugins(EguiPlugin::default())
     .add_plugins(ExtractResourcePlugin::<Packet>::default())
     .init_resource::<Packet>()
-    .insert_resource(Studio::new(micro))
+    .insert_resource(studio)
     .add_systems(
         Startup,
         |mut cmd: Commands, mut win: Single<&mut Window>| {
@@ -420,6 +714,10 @@ fn ui(
         style.spacing.button_padding = vec2(8., 5.);
         style.spacing.slider_width = 100.;
         ctx.set_style(style);
+    }
+    if s.artwork.is_some() {
+        gallery(ctx, s, &mut frame, pad, time.delta_secs());
+        return Ok(());
     }
     let dt = time.delta_secs().min(0.08);
     if dt > 0. {
@@ -553,6 +851,7 @@ fn ui(
     s.ticks += ticks as u64;
     let params = s.controls();
     if init
+        || frame.artwork.take().is_some()
         || s.export
         || s.clear
         || ticks > 0
@@ -608,7 +907,38 @@ fn workspace(ui: &mut Ui, s: &mut Studio, frame: &Packet, dt: f32, pad: Trackpad
                 s.channel = 0;
                 s.brush.stroke(s.pen, CENTER, CENTER, 0.6);
             }
+            if ui
+                .button("Scan study")
+                .on_hover_text("Clear and draw the peach and olive junction under neutral light")
+                .clicked()
+            {
+                s.junction();
+            }
+            if ui.button("Art proofs").on_hover_text("Inspect the full-size dry prints").clicked(){
+                s.artwork=Some(ArtView::new(0));
+                s.prev=None;
+            }
             ui.menu_button("Plot study", |ui| {
+                if ui.button("Frame both bands").on_hover_text("Fit the scan crop without restarting the plot").clicked() {
+                    s.frame_bands();
+                    ui.close();
+                }
+                if ui
+                    .button("Peach return")
+                    .on_hover_text("Clear and draw the open curve from the scans")
+                    .clicked()
+                {
+                    s.scan_study(scan::peach_return(),14.9);
+                    ui.close();
+                }
+                if ui
+                    .button("Scan swatches")
+                    .on_hover_text("Clear and compare the four reference strokes")
+                    .clicked()
+                {
+                    s.scan_study(scan::swatches(),12.);
+                    ui.close();
+                }
                 for (study, name) in STUDIES {
                     if ui
                         .button(name)
@@ -693,19 +1023,35 @@ fn panel(ui: &mut Ui, s: &mut Studio) {
         ("Cyan", [86, 182, 230]),
         ("Ochre", [232, 183, 68]),
         ("Crimson", [221, 33, 74]),
+        ("Olive", [136, 152, 48]),
+        ("Peach", [243, 150, 101]),
+        ("Orange", [236, 77, 37]),
     ];
     Grid::new("swatches").num_columns(3).show(ui, |ui| {
         for (k, (name, [r, g, b])) in inks.into_iter().enumerate() {
-            let text = RichText::new(name).color(if k == 3 || k == 4 {
+            let text = RichText::new(name).color(if k == 3 || k == 4 || k >= N {
                 BLACK
             } else {
                 Color32::WHITE
             });
             let button = Button::new(text).fill(Color32::from_rgb(r, g, b));
             let resp = ui.add_sized([75., 25.], button);
+            let resp = if k >= N {
+                resp.on_hover_text("Scan reference · load marker, angle and colour mix")
+            } else {
+                resp
+            };
             if resp.clicked() {
                 s.orbit_tool = false;
-                s.pen.ink = k;
+                if k >= N {
+                    s.pen = scan::marker(k);
+                    s.drop = false;
+                } else {
+                    if s.pen.ink >= N {
+                        s.pen.strength = 1.;
+                    }
+                    s.pen.ink = k;
+                }
             }
             if k == s.pen.ink {
                 ui.painter().rect_stroke(
@@ -774,7 +1120,16 @@ fn panel(ui: &mut Ui, s: &mut Studio) {
         ui.small("M opens the fibre view at the cursor. Click the section to inspect a depth.");
     }
     ui.separator();
-    title(ui, "03    LIGHT & CAMERA");
+    ui.horizontal(|ui| {
+        title(ui, "03    LIGHT & CAMERA");
+        if ui
+            .button("Scan light")
+            .on_hover_text("Neutral light without window shade")
+            .clicked()
+        {
+            s.scan_light();
+        }
+    });
     ui.horizontal(|ui| {
         for (name, a, h, w, b, shade) in [
             ("Daylight", -130., 44., 0.28, 1., 0.25),
@@ -920,14 +1275,16 @@ fn canvas(ui: &mut Ui, s: &mut Studio, rect: Rect, resp: Response, dt: f32, pad:
         s.prev = None;
     }
     let painter = ui.painter_at(rect);
-    let split = HEIGHT as f32 / (HEIGHT + SECTION) as f32;
+    let [_, width, height, _] = super::frame_size(s.micro(), true);
+    let scale = width as f32 / WIDTH as f32;
+    let split = height as f32 / (HEIGHT + SECTION) as f32;
     painter.image(
         s.texture.as_ref().unwrap().1,
         rect,
-        Rect::from_min_max(Pos2::ZERO, pos2(1., split)),
+        Rect::from_min_max(Pos2::ZERO, pos2(scale, split)),
         Color32::WHITE,
     );
-    if s.section && (s.pinned || s.ticks > 0) {
+    if s.section && resp.hovered() && (s.pinned || s.ticks > 0) {
         let d = V2::new(s.stock.caliper * 0.0005 * SECTION_ASPECT, 0.);
         let a = s.screen(rect, s.probe - d);
         let b = s.screen(rect, s.probe + d);
@@ -1026,11 +1383,13 @@ fn section(ui: &mut Ui, s: &mut Studio, h: f32) {
         f.clone(),
         BLACK,
     );
-    let split = HEIGHT as f32 / (HEIGHT + SECTION) as f32;
+    let [_, width, height, _] = super::frame_size(s.micro(), true);
+    let scale = width as f32 / WIDTH as f32;
+    let split = height as f32 / (HEIGHT + SECTION) as f32;
     p.image(
         s.texture.as_ref().unwrap().1,
         r,
-        Rect::from_min_max(pos2(0., split), pos2(1., 1.)),
+        Rect::from_min_max(pos2(0., split), pos2(scale, scale)),
         Color32::WHITE,
     );
     for i in 0..=4 {
@@ -1099,6 +1458,59 @@ fn section(ui: &mut Ui, s: &mut Studio, h: f32) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn playing_a_print_survives_fit_and_pauses_on_the_finished_sheet() {
+        let mut view = ArtView::new(0);
+        view.toggle_play();
+        view.advance(4.);
+        view.zoom = 4.;
+        view.fit();
+        assert_eq!(view.seconds, 4.);
+        view.toggle_play();
+        view.advance(10.);
+        assert_eq!(view.seconds, 4.);
+        view.toggle_play();
+        view.advance(40.);
+        assert!(!view.playing);
+        assert_eq!(view.seconds, animation::DURATION);
+    }
+
+    #[test]
+    fn crop_fits_without_moving_the_probe_or_clearing_the_plot() {
+        let mut s = Studio::new(false);
+        s.junction();
+        let probe = s.probe;
+        for aspect in [0.85, 1.5, 2.2] {
+            s.aspect = aspect;
+            s.frame_bands();
+            let rect = Rect::from_min_size(Pos2::ZERO, vec2(1000. * aspect, 1000.));
+            let half = V2::from_array(scan::CROP_SIZE) * 0.5;
+            for corner in [s.camera - half, s.camera + half] {
+                assert!(rect.expand(0.001).contains(s.screen(rect, corner)));
+            }
+            assert_eq!(s.probe, probe);
+            assert!(s.plot.pending());
+        }
+    }
+    #[test]
+    fn render_targets_keep_aligned_rows_and_workgroups() {
+        let mut s = Studio::new(false);
+        for span in [0.8, 12.] {
+            s.span = span;
+            for section in [true, false] {
+                s.section = section;
+                let [_, w, h, cut] = s.controls().frame;
+                assert_eq!(w * 4 % wgpu::COPY_BYTES_PER_ROW_ALIGNMENT, 0);
+                assert_eq!((w | h | cut) % 8, 0);
+                assert_eq!(w, 2 * h);
+                assert_eq!(cut > 0, section);
+                assert!(w <= WIDTH && h + cut <= HEIGHT + SECTION);
+                if section {
+                    assert_eq!(cut * WIDTH, SECTION * w);
+                }
+            }
+        }
+    }
     #[test]
     fn projection_round_trip_on_both_sides() {
         let mut s = Studio::new(false);
