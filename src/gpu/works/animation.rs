@@ -1,6 +1,6 @@
 //! Timelapse of the dry print. Timing is assigned before spatial binning so
 //! tiles that omit parts of a long path still agree on the nib position.
-use super::{Mark, PIECES, Print, TILE, Vec2, W, proof_device};
+use super::{CONTRACORRIENTE, Mapping, Mark, PIECES, Print, TILE, Vec2, W, proof_device};
 use std::{
     io::Write,
     path::Path,
@@ -113,10 +113,106 @@ pub(super) fn schedule(marks: &[Mark]) -> Vec<Motion> {
     motion
 }
 
-pub fn animate(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+// A fractional mark is a position inside a single wash or line. Interpolate
+// its time interval so marker sweeps stay registered with the studio replay.
+fn at_mark(motions: &[Motion], n: f32) -> Option<f32> {
+    if !(0.0..=motions.len() as f32).contains(&n) {
+        return None;
+    }
+    if n == motions.len() as f32 {
+        return Some(1.);
+    }
+    let intervals = &motions[n as usize].intervals;
+    let start = intervals.first()?[0];
+    Some(start + n.fract() * (intervals.last()?[1] - start))
+}
+
+pub fn frames(dir: &Path, name: &str, marks: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let piece = PIECES
+        .into_iter()
+        .chain(super::studies())
+        .find(|p| p.name == name)
+        .ok_or_else(|| format!("Unknown artwork {name}"))?;
+    let motions = schedule(&piece.marks());
+    let times = marks
+        .iter()
+        .map(|mark| {
+            mark.parse()
+                .ok()
+                .and_then(|n| at_mark(&motions, n))
+                .ok_or_else(|| format!("Expected a mark from 0 to {}, got {mark}", motions.len()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     std::fs::create_dir_all(dir)?;
     let (d, q) = proof_device()?;
-    for piece in &PIECES {
+    let size = piece.extent().round().as_uvec2().to_array();
+    let mut print = Print::new(&d, &piece, size[0], super::ROWS);
+    print.ivory = piece.generated();
+    for (index, time) in times.into_iter().enumerate() {
+        print.progress = time;
+        let path = dir.join(format!("{name}-{:02}.png", index + 1));
+        super::render_png(&d, &q, &path, &piece, &mut print, size)?;
+    }
+    Ok(())
+}
+
+const TRACK_HEADER: &str = "real,imaginary,twist,inner,outer,phase,rotation,scale";
+
+fn parse_track(csv: &str) -> Result<Vec<Mapping>, String> {
+    let mut lines = csv.lines();
+    if lines.next() != Some(TRACK_HEADER) {
+        return Err(format!("Expected header {TRACK_HEADER}"));
+    }
+    let mut track = Vec::new();
+    for (i, line) in lines.enumerate() {
+        let invalid = || format!("Invalid mapping on row {}", i + 2);
+        let values = line
+            .split(',')
+            .map(|v| v.trim().parse::<f32>())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| invalid())?;
+        track.push(
+            Mapping::from_sliders(values.try_into().map_err(|_| invalid())?).ok_or_else(invalid)?,
+        );
+    }
+    if track.is_empty() {
+        return Err("No views in track".into());
+    }
+    Ok(track)
+}
+
+/// Reproject every panel for each set of studio controls on natural stock.
+/// The shader and paper coordinates stay fixed across the entire sequence.
+pub fn views(dir: &Path, csv: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let track = parse_track(&std::fs::read_to_string(csv)?)?;
+    std::fs::create_dir_all(dir)?;
+    let (d, q) = proof_device()?;
+    let original = PIECES[CONTRACORRIENTE];
+    let size = [W as u32; 2];
+    let mut print = Print::new(&d, &original.with_mapping(track[0]), size[0], super::ROWS);
+    print.ivory = false;
+    for (index, map) in track.into_iter().enumerate() {
+        let piece = original.with_mapping(map);
+        print.update_geometry(&d, &piece);
+        let path = dir.join(format!("conformal-{:02}.png", index + 1));
+        super::render_png(&d, &q, &path, &piece, &mut print, size)?;
+    }
+    Ok(())
+}
+
+pub fn animate(dir: &Path, name: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
+    let choices: Vec<_> = PIECES.into_iter().chain(super::studies()).collect();
+    if let Some(name) = name
+        && !choices.iter().any(|p| p.name == name)
+    {
+        return Err(format!("Unknown artwork {name}").into());
+    }
+    std::fs::create_dir_all(dir)?;
+    let (d, q) = proof_device()?;
+    for piece in &choices {
+        if name.is_some_and(|n| n != piece.name) {
+            continue;
+        }
         let w = WIDTH;
         let h = (piece.extent().y / W * w as f32 * 0.5).round() as u32 * 2;
         let mut print = Print::new(&d, piece, w, h);
@@ -216,6 +312,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn views_load_all_eight_sliders_and_reject_incomplete_or_invalid_tracks() {
+        let s = format!("{TRACK_HEADER}\n0.01,0.01,-0.82,0.443,0.0171,1.94,1.67,1.57");
+        assert_eq!(parse_track(&s).unwrap(), vec![Mapping::ORIGINAL]);
+        for bad in [
+            TRACK_HEADER,
+            &s.replace("1.57", "NaN"),
+            &s.replace("1.57", "3"),
+            &format!("{s}\n1,2"),
+        ] {
+            assert!(parse_track(bad).is_err());
+        }
+    }
+
+    #[test]
+    fn frames_use_the_same_mark_boundaries_as_playback() {
+        let motions = schedule(&PIECES[0].marks());
+        let end = motions.len() as f32;
+        assert_eq!(at_mark(&motions, 0.), Some(0.));
+        assert_eq!(at_mark(&motions, end), Some(1.));
+        assert_eq!(at_mark(&motions, 1.), Some(motions[1].intervals[0][0]));
+        assert_eq!(
+            at_mark(&motions, 0.5),
+            Some(motions[1].intervals[0][0] * 0.5)
+        );
+        for n in [-1., f32::NAN, end + 0.1] {
+            assert_eq!(at_mark(&motions, n), None);
+        }
+    }
+
+    #[test]
     fn timeline_covers_all_paths_without_gaps() {
         assert_eq!(progress(0.), 0.);
         assert_eq!(progress(DURATION - 2.), 1.);
@@ -238,6 +364,7 @@ mod tests {
     #[test]
     fn speed_along_a_polyline_is_independent_of_point_spacing() {
         let mark = Mark {
+            layer: 0,
             ink: 0,
             width: 3.,
             points: vec![Vec2::ZERO, Vec2::X, Vec2::new(1., 3.)],

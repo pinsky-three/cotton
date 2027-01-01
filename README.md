@@ -4,21 +4,27 @@ An interactive Bevy 0.18.1 experiment in what happens between a plotting pen and
 
 ## Fresh checkout
 
-From an empty workspace directory, use a GitHub account with access to both private repositories, Cotton and Pinsky Type. Keep the three checkouts side by side. Cotton compiles the Axioms plot file into the app and imports the Rust library from Pinsky Type.
+Use Git and a current stable Rust toolchain. Clone the three public repositories into the same parent directory. Cotton embeds a plot from [Axioms](https://github.com/pinsky-three/axioms) at compile time and uses the Rust geometry library from [Pinsky Type](https://github.com/pinsky-three/pinsky-type).
 
 ```sh
-gh repo clone pinsky-three/cotton
-gh repo clone pinsky-three/axioms
-gh repo clone pinsky-three/pinsky-type
+git clone https://github.com/pinsky-three/cotton.git
+git clone https://github.com/pinsky-three/axioms.git
+git clone https://github.com/pinsky-three/pinsky-type.git
 cd cotton
 cargo run --locked
 ```
 
-The initial Cotton build used [Axioms c6b2598](https://github.com/pinsky-three/axioms/tree/c6b2598a3082f4edbb240c0d1292c843bb551c5a) and [Pinsky Type 7a07bf8](https://github.com/pinsky-three/pinsky-type/tree/7a07bf8ab66638cdc42cc016fa4148558e8f3823).
+The tested companion revisions are [Axioms c6b2598](https://github.com/pinsky-three/axioms/tree/c6b2598a3082f4edbb240c0d1292c843bb551c5a) and [Pinsky Type 2fab70e](https://github.com/pinsky-three/pinsky-type/tree/2fab70ee7bce66cad0a892c791588d2a61669589). For a CPU-only test run, use `cargo test --locked --no-default-features`.
 
-## Full-sheet artwork benchmarks
+## Instagram drawings
 
-Run `cargo run --locked -- --art-studio` to inspect the two synthetic sheets or replay a selected area on the wet volume. Press **Space** to animate a print or scrub the timeline to inspect a stroke. Export both MP4s with `cargo run --locked -- --art-animation exports/works` (requires FFmpeg with libx264). See [rendering and comparison instructions](ART.md).
+Open [Bands and Contours](ART.md#still-frames-for-a-carousel) for the painting sequences or [Conformal](ART.md#conformal-views-on-natural-paper) for 19 views of the completed drawing. The [frame schedules and parameter track](examples/carousels/) reproduce the underlying renders without the original scans. These exports use the dry optical model. Wet ink transport runs on a selected patch.
+
+## Full-sheet artwork
+
+Open **Marea** with `cargo run --locked -- --conformal` or **Contracorriente** with `cargo run --locked -- --contracorriente`. In **03 Conformal**, switch between six families, adjust eight sliders, toggle individual layers and choose a second map as an underlay. Try **New variation** or enter precise values. **Save drawing** exports the full PNG, layered SVG, plot paths and settings. Use **Open saved drawing** to continue editing. [Conformal studies and equations](ART.md#conformal-studies)
+
+Run `cargo run --locked -- --art-studio` to inspect all eight sheets or replay a selected area on the wet volume. Press **Space** to animate a print or scrub the timeline to inspect a stroke. Export the five new presets with `cargo run --locked -- --conformal exports/studies` or all eight MP4s with `cargo run --locked -- --art-animation exports/works` (requires FFmpeg with libx264). See [rendering and comparison instructions](ART.md).
 
 ## Inspect the scan studies
 
@@ -56,7 +62,7 @@ Turn on **Flow** for liquid transfers. The cyan arrows follow a strand and gold 
 | --- | --- |
 | [![Sheet view](proofs/desktop.png)](proofs/desktop.png) | [![Tilted microscope](proofs/microscope/desktop.png)](proofs/microscope/desktop.png) |
 
-**Overprint** runs a study inspired by [Grid Deformations](../self/works/grid-deformations/04.jpg). Watch cyan cross ochre and crimson, then watch the carbon nib follow the paper relief. The [sample comparisons](MODEL.md#studio-colour-and-line-references) explain the colour choices and remaining differences.
+**Overprint** runs a study inspired by Grid Deformations. Watch cyan cross ochre and crimson, then watch the carbon nib follow the paper relief. The [sample comparisons](MODEL.md#studio-colour-and-line-references) explain the colour choices and remaining differences.
 
 ![Marker passes with fine carbon contours](proofs/overprint.png)
 
@@ -136,8 +142,8 @@ The first command runs the same Rust solver and renderer without the window. It 
 
 ## How this connects to the archive
 
-The [workspace inventory](../PINSKY-REPOS.md) points to independent projects. The [Axioms generator](../axioms/crates/engine/src/generators.rs) makes a single series, including the links between columns. This experiment compiles the [archived G-code](../axioms/plot_example.gcode) into a path and preserves those links. It reads the XY moves of this specific single-polyline file, skips time outside the crop and assumes instant pen lifts. It never controls hardware.
+The [Axioms generator](https://github.com/pinsky-three/axioms/blob/c6b2598a3082f4edbb240c0d1292c843bb551c5a/crates/engine/src/generators.rs) makes a single series, including the links between columns. This experiment compiles the [archived G-code](https://github.com/pinsky-three/axioms/blob/c6b2598a3082f4edbb240c0d1292c843bb551c5a/plot_example.gcode) into a path and preserves those links. It reads the XY moves of this specific single-polyline file, skips time outside the crop and assumes instant pen lifts. It never controls hardware.
 
-The [Pinsky Vertical library](../pinsky-type/surfaces/rust/src/lib.rs) is a local Cargo dependency. The [studio print viewer](../pinsky_studio_website/src/relaunch/print/renderer.ts) supplied the starting idea for thread relief. Here, that relief participates in contact and flow. [Natural](../natural/src/main.rs) and [Eye](../eye/Cargo.toml) provided Bevy precedents. This app has its own manifest and lockfile so the older projects keep their existing engine versions.
+The [Pinsky Vertical library](https://github.com/pinsky-three/pinsky-type/blob/2fab70ee7bce66cad0a892c791588d2a61669589/surfaces/rust/src/lib.rs) is a local Cargo dependency. The studio print viewer supplied the starting idea for thread relief. Here, that relief participates in contact and flow. Natural and Eye provided Bevy precedents. This app has its own manifest and lockfile so the older projects keep their existing engine versions.
 
-The [archived technical record](../PINSKY-CONTEXT.md) describes 290 g/m² pigment drawings. The [studio notes about plotter turns](../relaunch/CAPTIONS.md) motivated the dwell study. Neither source supplies calibration data for the new stock.
+The archived technical record describes 290 g/m² pigment drawings. The studio notes about plotter turns motivated the dwell study. Neither source supplies calibration data for the new stock.

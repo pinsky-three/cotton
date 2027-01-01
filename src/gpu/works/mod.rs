@@ -1,8 +1,12 @@
-//! Full-size dry ink benchmarks. All geometry is authored in a 2656-unit-wide
-//! coordinate system. Only the physical sheet size depends on the scan DPI.
+//! Full-sheet ink proofs. Geometry uses a 2656-unit-wide coordinate system.
 use super::proof_device;
 pub(super) mod animation;
-pub use animation::animate;
+pub use animation::{animate, frames, views};
+mod contracorriente;
+pub(super) use contracorriente::{Family, Mapping};
+mod edition;
+pub(super) use edition::save_drawing;
+pub use edition::{export, export_studies};
 mod replay;
 use glam::Vec2;
 use std::{io::BufWriter, path::Path};
@@ -17,27 +21,41 @@ const NX: usize = (W as usize).div_ceil(TILE);
 const NY: usize = 119;
 const ROWS: u32 = 512;
 
+#[derive(Clone, Copy)]
 pub(super) struct Piece {
     pub name: &'static str,
     size: [u32; 2],
     dpi: u32,
-    paths: &'static str,
+    source: Source,
 }
-pub(super) const PIECES: [Piece; 2] = [
+#[derive(Clone, Copy)]
+enum Source {
+    Recipe(&'static str),
+    Contracorriente(Mapping),
+}
+pub(super) const CONTRACORRIENTE: usize = 2;
+pub(super) const PIECES: [Piece; 3] = [
     Piece {
         name: "bands",
         size: [13792, 19672],
         dpi: 2400,
-        paths: include_str!("bands.plot"),
+        source: Source::Recipe(include_str!("bands.plot")),
     },
     Piece {
         name: "contours",
         size: [6908, 9884],
         dpi: 1200,
-        paths: include_str!("contours.plot"),
+        source: Source::Recipe(include_str!("contours.plot")),
+    },
+    Piece {
+        name: "contracorriente",
+        size: [7086, 7086],
+        dpi: 1200,
+        source: Source::Contracorriente(Mapping::ORIGINAL),
     },
 ];
 struct Mark {
+    layer: u8,
     ink: u32,
     width: f32,
     points: Vec<Vec2>,
@@ -49,10 +67,29 @@ impl Piece {
     pub(super) fn mm(&self) -> f32 {
         self.size[0] as f32 * 25.4 / (self.dpi as f32 * W)
     }
+    pub(super) fn generated(&self) -> bool {
+        self.mapping().is_some()
+    }
+    fn mapping(&self) -> Option<Mapping> {
+        match self.source {
+            Source::Recipe(_) => None,
+            Source::Contracorriente(map) => Some(map),
+        }
+    }
+    pub(super) fn with_mapping(mut self, map: Mapping) -> Self {
+        if self.generated() {
+            self.source = Source::Contracorriente(map);
+            self.name = map.family.slug();
+        }
+        self
+    }
     fn marks(&self) -> Vec<Mark> {
+        let paths = match self.source {
+            Source::Recipe(paths) => paths,
+            Source::Contracorriente(map) => return contracorriente::generate(map),
+        };
         let mut marks = vec![];
-        for line in self
-            .paths
+        for line in paths
             .lines()
             .map(str::trim)
             .filter(|s| !s.starts_with('#') && !s.is_empty())
@@ -96,7 +133,12 @@ impl Piece {
                 points.push(points[0]);
             }
             points.dedup();
-            marks.push(Mark { ink, width, points });
+            marks.push(Mark {
+                layer: 0,
+                ink,
+                width,
+                points,
+            });
         }
         marks
     }
@@ -173,13 +215,19 @@ impl Bins {
             bins.spans.extend(list);
             bins.tiles.push([start, bins.spans.len() as u32]);
         }
+        if bins.edges.is_empty() {
+            bins.spans.push([0; 4]);
+            bins.edges.push([0.; 8]);
+        }
         bins
     }
 }
 pub(super) struct Print {
     pub(super) progress: f32,
+    pub(super) ivory: bool,
     pipeline: ComputePipeline,
     bind: BindGroup,
+    mapping: Option<Mapping>,
     params: Buffer,
     pub(super) out: Buffer,
 }
@@ -212,16 +260,6 @@ impl Print {
             compilation_options: Default::default(),
             cache: None,
         });
-        let store = |data| {
-            d.create_buffer_init(&BufferInitDescriptor {
-                label: None,
-                contents: data,
-                usage: BufferUsages::STORAGE,
-            })
-        };
-        let tiles = store(bytemuck::cast_slice(&bins.tiles));
-        let spans = store(bytemuck::cast_slice(&bins.spans));
-        let edges = store(bytemuck::cast_slice(&bins.edges));
         let params = d.create_buffer(&BufferDescriptor {
             label: None,
             size: 48,
@@ -234,8 +272,45 @@ impl Print {
             usage: BufferUsages::STORAGE | BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
+        let bind = Self::bind_geometry(d, &pipeline, &params, &out, &bins);
+        Self {
+            progress: 1.,
+            ivory: piece.generated(),
+            pipeline,
+            bind,
+            mapping: piece.mapping(),
+            params,
+            out,
+        }
+    }
+    // Keep the compiled shader, viewport and output texture alive through a
+    // slider drag. A bind group owns its geometry until the GPU is done with it.
+    pub(super) fn update_geometry(&mut self, d: &Device, piece: &Piece) {
+        if self.mapping != piece.mapping() {
+            let bins = Bins::new(&piece.marks());
+            self.bind = Self::bind_geometry(d, &self.pipeline, &self.params, &self.out, &bins);
+            self.mapping = piece.mapping();
+        }
+    }
+    fn bind_geometry(
+        d: &Device,
+        pipeline: &ComputePipeline,
+        params: &Buffer,
+        out: &Buffer,
+        bins: &Bins,
+    ) -> BindGroup {
+        let store = |data| {
+            d.create_buffer_init(&BufferInitDescriptor {
+                label: None,
+                contents: data,
+                usage: BufferUsages::STORAGE,
+            })
+        };
+        let tiles = store(bytemuck::cast_slice(&bins.tiles));
+        let spans = store(bytemuck::cast_slice(&bins.spans));
+        let edges = store(bytemuck::cast_slice(&bins.edges));
         let passes = store(bytemuck::cast_slice(&bins.passes));
-        let entries: Vec<_> = [&params, &tiles, &spans, &edges, &out, &passes]
+        let entries: Vec<_> = [params, &tiles, &spans, &edges, out, &passes]
             .into_iter()
             .enumerate()
             .map(|(i, b)| BindGroupEntry {
@@ -243,18 +318,11 @@ impl Print {
                 resource: b.as_entire_binding(),
             })
             .collect();
-        let bind = d.create_bind_group(&BindGroupDescriptor {
+        d.create_bind_group(&BindGroupDescriptor {
             label: None,
             layout: &pipeline.get_bind_group_layout(0),
             entries: &entries,
-        });
-        Self {
-            progress: 1.,
-            pipeline,
-            bind,
-            params,
-            out,
-        }
+        })
     }
     pub(super) fn draw(
         &self,
@@ -278,7 +346,7 @@ impl Print {
             piece.dpi as f32,
             self.progress,
             animation::PITCH,
-            0.,
+            self.ivory as u8 as f32,
         ];
         q.write_buffer(&self.params, 0, bytemuck::cast_slice(&params));
         let mut pass = enc.begin_compute_pass(&Default::default());
@@ -288,75 +356,155 @@ impl Print {
     }
 }
 
+fn studies() -> impl Iterator<Item = Piece> {
+    Family::ALL
+        .into_iter()
+        .skip(1)
+        .map(|family| PIECES[CONTRACORRIENTE].with_mapping(family.preset()))
+}
+
 pub fn proof(dir: &Path, native: bool) -> Result<(), Box<dyn std::error::Error>> {
-    use std::io::Write;
     std::fs::create_dir_all(dir)?;
     let (d, q) = proof_device()?;
-    for piece in &PIECES {
-        let [w, h] = if native {
-            piece.size
-        } else {
-            [
-                W as u32,
-                (piece.size[1] as f32 * W / piece.size[0] as f32).round() as u32,
-            ]
-        };
-        let print = Print::new(&d, piece, w, ROWS);
-        let name = if native {
-            piece.name.to_owned()
-        } else {
-            format!("{}-preview", piece.name)
-        };
-        let path = dir.join(format!("{name}.png"));
-        let mut png = png::Encoder::new(BufWriter::new(std::fs::File::create(&path)?), w, h);
-        png.set_color(png::ColorType::Rgb);
-        png.set_compression(png::Compression::Fast);
-        let ppm = (w as f32 * 1000. / (W * piece.mm())).round() as u32;
-        png.set_pixel_dims(Some(png::PixelDimensions {
-            xppu: ppm,
-            yppu: ppm,
-            unit: png::Unit::Meter,
-        }));
-        png.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
-        let mut writer = png.write_header()?;
-        let mut stream = writer.stream_writer_with_size(1 << 20)?;
-        let staging = d.create_buffer(&BufferDescriptor {
-            label: None,
-            size: u64::from(w * ROWS * 4),
-            usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut row = Vec::with_capacity((w * 3) as usize);
-        let step = W / w as f32;
-        for y in (0..h).step_by(ROWS as usize) {
-            let rows = ROWS.min(h - y);
-            let mut enc = d.create_command_encoder(&Default::default());
-            print.draw(
-                &q,
-                &mut enc,
-                piece,
-                [w, rows],
-                Vec2::new(0., y as f32 * step),
-                Vec2::splat(step),
-            );
-            let bytes = u64::from(4 * w * rows);
-            enc.copy_buffer_to_buffer(&print.out, 0, &staging, 0, bytes);
-            q.submit([enc.finish()]);
-            let slice = staging.slice(..bytes);
-            slice.map_async(MapMode::Read, |r| r.unwrap());
-            d.poll(PollType::wait_indefinitely())?;
-            for line in slice.get_mapped_range().chunks_exact(w as usize * 4) {
-                row.clear();
-                for px in line.as_chunks::<4>().0 {
-                    row.extend_from_slice(&px[..3]);
-                }
-                stream.write_all(&row)?;
-            }
-            staging.unmap();
-        }
-        stream.finish()?;
-        writer.finish()?;
-        println!("{} × {} · {}", w, h, path.display());
+    for piece in PIECES.into_iter().chain(studies()) {
+        print_png(&d, &q, dir, &piece, native, piece.generated())?;
     }
     Ok(())
+}
+fn print_png(
+    d: &Device,
+    q: &Queue,
+    dir: &Path,
+    piece: &Piece,
+    native: bool,
+    ivory: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let size = if native {
+        piece.size
+    } else {
+        piece.extent().round().as_uvec2().to_array()
+    };
+    let mut print = Print::new(d, piece, size[0], ROWS);
+    print.ivory = ivory;
+    let name = if native {
+        piece.name.to_owned()
+    } else {
+        format!("{}-preview", piece.name)
+    };
+    render_png(
+        d,
+        q,
+        &dir.join(format!("{name}.png")),
+        piece,
+        &mut print,
+        size,
+    )
+}
+
+fn render_png(
+    d: &Device,
+    q: &Queue,
+    path: &Path,
+    piece: &Piece,
+    print: &mut Print,
+    [w, h]: [u32; 2],
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::Write;
+    let mut png = png::Encoder::new(BufWriter::new(std::fs::File::create(path)?), w, h);
+    png.set_color(png::ColorType::Rgb);
+    png.set_compression(png::Compression::Fast);
+    let ppm = (w as f32 * 1000. / (W * piece.mm())).round() as u32;
+    png.set_pixel_dims(Some(png::PixelDimensions {
+        xppu: ppm,
+        yppu: ppm,
+        unit: png::Unit::Meter,
+    }));
+    png.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
+    let mut writer = png.write_header()?;
+    let mut stream = writer.stream_writer_with_size(1 << 20)?;
+    let staging = d.create_buffer(&BufferDescriptor {
+        label: None,
+        size: u64::from(w * ROWS * 4),
+        usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut row = Vec::with_capacity((w * 3) as usize);
+    let step = W / w as f32;
+    for y in (0..h).step_by(ROWS as usize) {
+        let rows = ROWS.min(h - y);
+        let mut enc = d.create_command_encoder(&Default::default());
+        print.draw(
+            q,
+            &mut enc,
+            piece,
+            [w, rows],
+            Vec2::new(0., y as f32 * step),
+            Vec2::splat(step),
+        );
+        let bytes = u64::from(4 * w * rows);
+        enc.copy_buffer_to_buffer(&print.out, 0, &staging, 0, bytes);
+        q.submit([enc.finish()]);
+        let slice = staging.slice(..bytes);
+        slice.map_async(MapMode::Read, |r| r.unwrap());
+        d.poll(PollType::wait_indefinitely())?;
+        for line in slice.get_mapped_range().chunks_exact(w as usize * 4) {
+            row.clear();
+            for px in line.as_chunks::<4>().0 {
+                row.extend_from_slice(&px[..3]);
+            }
+            stream.write_all(&row)?;
+        }
+        staging.unmap();
+    }
+    stream.finish()?;
+    writer.finish()?;
+    println!("{} × {} · {}", w, h, path.display());
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn live_slider_sweep() {
+        let (d, q) = proof_device().unwrap();
+        let original = PIECES[CONTRACORRIENTE];
+        let (w, h) = (crate::gpu::WIDTH, crate::gpu::HEIGHT + crate::gpu::SECTION);
+        let mut print = Print::new(&d, &original, w, h);
+        for family in Family::ALL {
+            let mut cpu = std::time::Duration::ZERO;
+            let mut elapsed = std::time::Duration::ZERO;
+            for frame in 0..=60 {
+                let start = std::time::Instant::now();
+                let piece = original.with_mapping(Mapping {
+                    real: (frame as f32 - 30.) * 0.024,
+                    ..family.preset()
+                });
+                print.update_geometry(&d, &piece);
+                let built = start.elapsed();
+                let mut enc = d.create_command_encoder(&Default::default());
+                print.draw(
+                    &q,
+                    &mut enc,
+                    &piece,
+                    [w, h],
+                    Vec2::new(-450., -20.),
+                    Vec2::new(3556. / w as f32, 2696. / h as f32),
+                );
+                q.submit([enc.finish()]);
+                d.poll(PollType::wait_indefinitely()).unwrap();
+                if frame != 0 {
+                    cpu += built;
+                    elapsed += start.elapsed();
+                }
+            }
+            println!(
+                "{family:?} · mean geometry {:?}, complete frame with GPU wait {:?}",
+                cpu / 60,
+                elapsed / 60
+            );
+        }
+    }
 }

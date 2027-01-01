@@ -23,7 +23,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
         #[cfg(feature = "desktop")]
-        [flag, dir] if flag == "--art-animation" => gpu::works::animate(Path::new(dir))?,
+        [flag, dir, track] if flag == "--art-views" =>
+            gpu::works::views(Path::new(dir), Path::new(track))?,
+        #[cfg(feature = "desktop")]
+        [flag, dir, name, marks @ ..] if flag == "--art-frames" && !marks.is_empty() =>
+            gpu::works::frames(Path::new(dir), name, marks)?,
+        #[cfg(feature = "desktop")]
+        [flag, dir] if flag == "--conformal" => gpu::works::export_studies(Path::new(dir))?,
+        #[cfg(feature = "desktop")]
+        [flag] if flag == "--conformal" => gpu::studio::run(Start::Conformal),
+        #[cfg(feature = "desktop")]
+        [flag] if flag == "--contracorriente" => gpu::studio::run(Start::Contracorriente),
+        #[cfg(feature = "desktop")]
+        [flag, dir] if flag == "--contracorriente" => gpu::works::export(Path::new(dir))?,
+        #[cfg(feature = "desktop")]
+        [flag, dir] if flag == "--art-animation" => gpu::works::animate(Path::new(dir), None)?,
+        #[cfg(feature = "desktop")]
+        [flag, dir, name] if flag == "--art-animation" => gpu::works::animate(Path::new(dir), Some(name))?,
         #[cfg(feature = "desktop")]
         [flag, dir] if flag == "--art-proof" || flag=="--art-preview" => gpu::works::proof(Path::new(dir), flag=="--art-proof")?,
         #[cfg(feature = "desktop")]
@@ -44,7 +60,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         [flag] if flag == "--cpu" => desktop::run(false),
         #[cfg(feature = "desktop")]
         [flag] if flag == "--cpu-microscope" => desktop::run(true),
-        _ => return Err("Usage: cotton [--microscope | --gpu-proof DIR | --art-studio | --art-proof DIR | --art-preview DIR | --art-animation DIR | --scan-proof DIR | --scan-study | --cpu | --cpu-microscope | --proof DIR | --micro-proof DIR]".into()),
+        _ => return Err("Usage: cotton [--microscope | --gpu-proof DIR | --art-studio | --conformal [DIR] | --contracorriente [DIR] | --art-proof DIR | --art-preview DIR | --art-animation DIR [NAME] | --art-frames DIR NAME MARK... | --art-views DIR TRACK.csv | --scan-proof DIR | --scan-study | --cpu | --cpu-microscope | --proof DIR | --micro-proof DIR]".into()),
     }
     Ok(())
 }

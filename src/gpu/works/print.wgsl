@@ -109,6 +109,17 @@ fn artwork(p:vec2f,stock:vec3f,fibre:vec2f,aa:f32)->vec3f{
             let dry=noise(p*1.2)+fibre.x*0.4;
             let skip=smoothstep(0.56,1.03,dry);
             cover*=1.-line*(0.042+skip*0.15);
+            if ctl.stock.w>0.5 {
+                // Opaque pale pigment catches on raised cotton. A fresh pass
+                // covers more of the dark stock where the nib presses firmly.
+                let load=1.-ink.r;
+                let ivory=vec3f(0.955,0.941,0.902);
+                let broken=smoothstep(0.51,0.99,dry+0.29*slow.y);
+                let lift=smoothstep(0.46,0.79,0.72*slow.x+pressure+0.31*fast.y);
+                let amount=cover*load*(1.-broken*mix(0.42,0.055,nib))*(1.-0.95*lift*(1.-nib));
+                col=mix(col,ivory,amount);
+                continue;
+            }
             let under=mix(vec3f(1.),col/stock,0.20);
             let sunken=vec3f(0.018*line*(pressure+fibre.y));
             col=mix(col,ink*under+sunken,cover);
@@ -127,7 +138,8 @@ fn print_sheet(@builtin(global_invocation_id) id:vec3u) {
     }
     let bands=ctl.stock.x==2400.;
     let p=uv*ctl.frame.w;
-    let stock=select(vec3f(247.,243.,237.),vec3f(243.,236.,229.),bands)/255.;
+    let ivory=ctl.stock.w>0.5;
+    let stock=select(select(vec3f(247.,243.,237.),vec3f(243.,236.,229.),bands),vec3f(10.,11.,23.),ivory)/255.;
     let offset=vec2f(grain(p+vec2f(8.,6.)),grain(p+vec2f(3.,9.)));
     let fibre=offset*1.8+pair(p*30.)*0.56;
     let aa=max(0.23,0.71*max(ctl.frame.z,ctl.sheet.z));
@@ -151,6 +163,11 @@ fn print_sheet(@builtin(global_invocation_id) id:vec3u) {
     let density=clamp(length(stock-col)*1.08,0.,1.);
     let ink=0.10*offset.y+0.062*(noise(q*19.)-0.5)+0.069*speckle;
     let brightness=select(1.12,0.92,bands);
+    if ivory {
+        let scatter=paper*(0.26+0.57*density)+0.68*ink*density;
+        pixels[index]=pack4x8unorm(vec4f(col+scatter,1.));
+        return;
+    }
     let toothLight=paper*brightness+ink*density;
     let colour=col+toothLight*mix(vec3f(1.),vec3f(0.3,0.6,1.46),smoothstep(0.8,0.95,col.r)*density);
     pixels[index]=pack4x8unorm(vec4f(colour,1.));

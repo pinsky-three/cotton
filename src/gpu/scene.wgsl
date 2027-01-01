@@ -74,7 +74,8 @@ fn diffuseInk(p:vec2f)->vec4f{
     let edges=paperColor(p+x)+paperColor(p-x)+paperColor(p+y)+paperColor(p-y);
     return 0.48*paperColor(p)+0.13*edges;
 }
-fn paper(p:vec2f,v:vec3f)->vec3f{
+fn paper(local:vec2f,v:vec3f)->vec3f{
+    let p=local+ctl.sheet_offset.xy;
     let rough=ctl.stock.w;
     let g=grain(p);
     let offset=vec2f(grain(p+vec2f(8.,6.)),grain(p+vec2f(3.,9.)));
@@ -82,7 +83,7 @@ fn paper(p:vec2f,v:vec3f)->vec3f{
     let fine=1.-smoothstep(0.008,0.023,pitch);
     let pores=noise(p*64.)-0.5;
     let torn=vec2f(noise(p*31.),noise(p*39.))-0.5;
-    let q=p+rough*(offset*0.124+0.041*torn+fine*0.021*pores);
+    let q=local+rough*(offset*0.124+0.041*torn+fine*0.021*pores);
     let c=diffuseInk(q);
     let h=tooth(p);
     let n=normalize(vec3f((h-tooth(p+vec2f(0.022,0.)))*rough,(h-tooth(p+vec2f(0.,0.022)))*rough,1.));
@@ -105,7 +106,7 @@ fn paper(p:vec2f,v:vec3f)->vec3f{
     let deposit=rough*(coverage*(0.15*g+0.13*offset.y+0.74*detail+0.091*tuft+0.080*bundles)
                       +dark*(0.186*skips+fine*(0.105*pores+0.058*fibres)));
     let pigment=(1.-c.rgb)*lit+deposit;
-    let rim=0.96+0.04*smoothstep(0.,0.075,-edge(p));
+    let rim=0.96+0.04*smoothstep(0.,0.075,-edge(local));
     return WHITE*pigment*rim+vec3f(c.a*(0.016+0.20*spec));
 }
 // Distance to an engraved numeral in the brass scale.

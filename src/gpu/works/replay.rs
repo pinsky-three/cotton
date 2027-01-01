@@ -155,7 +155,8 @@ mod tests {
                     carbon |= pen.ink == 0;
                 });
             }
-            assert!(coloured && carbon);
+            assert!(carbon);
+            assert_eq!(coloured, !piece.generated());
         }
     }
 }

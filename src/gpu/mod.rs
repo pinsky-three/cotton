@@ -38,6 +38,7 @@ pub struct Controls {
     pub probe: [f32; 4],
     pub light: [f32; 4],
     pub view: [f32; 4],
+    pub sheet_offset: [f32; 4],
 }
 impl Default for Controls {
     fn default() -> Self {
@@ -50,6 +51,7 @@ impl Default for Controls {
             probe: [18., 12., 2.4, 1.],
             light: [-0.46, -0.54, 0.7, 0.25],
             view: [2., 0., 0., 0.],
+            sheet_offset: [0.; 4],
         }
     }
 }

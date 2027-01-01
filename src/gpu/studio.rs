@@ -1,5 +1,6 @@
 //! Drawing and inspection on one GPU-resident sheet.
-use super::works::{PIECES, Print, animation};
+mod parameters;
+use super::works::{CONTRACORRIENTE, Mapping, PIECES, Print, animation};
 use super::{
     Brush, Controls, Dose, Engine, FIT_SPAN, HEIGHT, LAYERS, SECTION, SECTION_ASPECT, WIDTH, scan,
 };
@@ -25,6 +26,7 @@ use bevy::{
 };
 use bevy_egui::{EguiContexts, EguiPlugin, EguiPrimaryContextPass, EguiTextureHandle, egui::*};
 use glam::Vec2 as V2;
+use parameters::Editor;
 use std::sync::{Arc, Mutex};
 
 const BLACK: Color32 = Color32::from_rgb(32, 32, 29);
@@ -51,7 +53,7 @@ fn render(
     queue: Res<RenderQueue>,
     mut engine: Local<Option<Engine>>,
     mut last: Local<u64>,
-    mut prints: Local<[Option<Print>; 2]>,
+    mut prints: Local<[Option<Print>; PIECES.len()]>,
 ) {
     if packet.serial == *last {
         return;
@@ -61,10 +63,12 @@ fn render(
     };
     let d = device.wgpu_device();
     if let Some(view) = packet.artwork {
-        let piece = &PIECES[view.index];
+        let piece = &PIECES[view.index].with_mapping(view.mapping);
         let height = HEIGHT + SECTION;
         let print = prints[view.index].get_or_insert_with(|| Print::new(d, piece, WIDTH, height));
         let mut enc = d.create_command_encoder(&default());
+        print.update_geometry(d, piece);
+        print.ivory = view.ivory;
         print.progress = animation::progress(view.seconds);
         print.draw(
             &queue,
@@ -223,6 +227,7 @@ struct Studio {
     preview: bool,
     marked: bool,
     artwork: Option<ArtView>,
+    editor: Editor,
 }
 impl Studio {
     fn new(micro: bool) -> Self {
@@ -263,6 +268,7 @@ impl Studio {
             preview: micro,
             marked: false,
             artwork: None,
+            editor: Editor::default(),
         };
         if micro {
             s.inspect(s.camera);
@@ -392,6 +398,7 @@ impl Studio {
             ],
             light: [cs * l, sn * l, z, self.warmth],
             view: [self.aspect, self.shade, 0., 0.],
+            sheet_offset: [0.; 4],
         }
     }
     fn mm_per_point(&self, rect: Rect) -> f32 {
@@ -425,6 +432,8 @@ struct ArtView {
     centre: V2,
     extent: V2,
     zoom: f32,
+    mapping: Mapping,
+    ivory: bool,
     patch: bool,
     seconds: f32,
     playing: bool,
@@ -437,6 +446,8 @@ impl ArtView {
             centre: extent * 0.5,
             extent,
             zoom: 1.,
+            mapping: Mapping::ORIGINAL,
+            ivory: PIECES[index].generated(),
             patch: false,
             seconds: animation::DURATION,
             playing: false,
@@ -483,12 +494,18 @@ fn gallery(ctx: &Context, s: &mut Studio, frame: &mut Packet, pad: Trackpad, dt:
                         .color(CREAM)
                         .size(16.),
                 );
-                for (i, label) in ["01   Bands", "02   Contours"].iter().enumerate() {
+                for (i, label) in ["01   Bands", "02   Contours", "03   Conformal"]
+                    .iter()
+                    .enumerate()
+                {
                     let text =
                         RichText::new(*label).color(if i == view.index { BLACK } else { CREAM });
                     if ui.selectable_label(i == view.index, text).clicked() {
                         view = ArtView::new(i);
                     }
+                }
+                if PIECES[view.index].generated() {
+                    s.editor.toolbar(ui);
                 }
                 ui.add_space(12.);
                 if ui.button("−").clicked() {
@@ -529,7 +546,11 @@ fn gallery(ctx: &Context, s: &mut Studio, frame: &mut Packet, pad: Trackpad, dt:
                     if ui.button("Clear sheet & replay patch").clicked() {
                         replay = true;
                     }
-                    ui.label("Approximate colours · six ink channels");
+                    ui.label(if PIECES[view.index].generated() {
+                        "Wet study · carbon on natural cotton"
+                    } else {
+                        "Approximate colours · six ink channels"
+                    });
                 } else {
                     ui.separator();
                     let label = if view.playing {
@@ -568,7 +589,12 @@ fn gallery(ctx: &Context, s: &mut Studio, frame: &mut Packet, pad: Trackpad, dt:
                 }
             });
         });
-    let piece = &PIECES[view.index];
+    if PIECES[view.index].generated() {
+        s.editor.panel(ctx);
+        view.mapping = s.editor.mapping();
+        view.ivory = s.editor.ivory();
+    }
+    let piece = &PIECES[view.index].with_mapping(view.mapping);
     CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::drag());
         let size = V2::new(rect.width(), rect.height());
@@ -625,6 +651,8 @@ fn gallery(ctx: &Context, s: &mut Studio, frame: &mut Packet, pad: Trackpad, dt:
     }
 }
 pub enum Start {
+    Contracorriente,
+    Conformal,
     Art,
     Desk,
     Microscope,
@@ -638,6 +666,12 @@ pub fn run(start: Start) {
     }
     if matches!(start, Start::Art) {
         studio.artwork = Some(ArtView::new(0));
+    }
+    if matches!(start, Start::Contracorriente | Start::Conformal) {
+        studio.artwork = Some(ArtView::new(CONTRACORRIENTE));
+        if matches!(start, Start::Conformal) {
+            studio.editor.select(super::works::Family::Sine);
+        }
     }
     let mut app = App::new();
     app.add_plugins(DefaultPlugins.set(WindowPlugin {

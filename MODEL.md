@@ -47,9 +47,9 @@ At the two faster speeds the carbon line has almost identical width even though 
 
 ## Studio colour and line references
 
-The hairline contact response is inspired by the fine interrupted and reinforced contours in [Conformal Topologies](../self/works/conformal-topologies/01.jpg) and [Interactive Topological Dimensions](../self/works/interactive-topological-dimensions/03.jpg). [Studio detail](../pinsky_studio_website/public/art/detail-1.webp) shows the contrast between dark contours and softer coloured edges. The [studio record](../PINSKY-CONTEXT.md) identifies archival pigment on 290 g paper for three 2025 works. This experiment retains the requested 300 g/m² stock. The previews do not identify the nib brands, solvent mixtures or actual wetting rates.
+The hairline contact response is inspired by the fine interrupted and reinforced contours in Conformal Topologies and Interactive Topological Dimensions. Studio detail shows the contrast between dark contours and softer coloured edges. The studio record identifies archival pigment on 290 g paper for three 2025 works. This experiment retains the requested 300 g/m² stock. The previews do not identify the nib brands, solvent mixtures or actual wetting rates.
 
-I used channel medians from [Grid Deformations 04](../self/works/grid-deformations/04.jpg) as visual targets for the RGB absorption coefficients. The table compares 12 × 12 pixel reference regions with 32 × 32 regions in the [Overprint proof](proofs/overprint.png). Positions are pixel centres from the upper left. The three single bands informed tuning. The two overlaps were left as checks.
+I used channel medians from Grid Deformations 04 as visual targets for the RGB absorption coefficients. The table compares 12 × 12 pixel reference regions with 32 × 32 regions in the [Overprint proof](proofs/overprint.png). Positions are pixel centres from the upper left. The three single bands informed tuning. The two overlaps were left as checks.
 
 | Patch | Reference position | Reference RGB | Proof position | Proof RGB |
 | --- | --- | --- | --- | --- |

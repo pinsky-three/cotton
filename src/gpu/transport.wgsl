@@ -17,6 +17,7 @@ struct Controls {
     probe: vec4f,     // centre xy, section width, light intensity
     light: vec4f,     // direction, warmth
     view: vec4f,      // display aspect, window shade, reuse lens and section hits
+    sheet_offset: vec4f, // xy material coordinates of this patch in mm
 }
 struct Ink { a:vec4f, b:vec4f } // water, alcohol, six mobile colours
 struct Dose { id:vec4u, ink:Ink }
