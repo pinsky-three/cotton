@@ -2,7 +2,9 @@ use crate::{
     model::*,
     paper::{HEIGHT, SCALE, WIDTH},
 };
+#[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
+#[cfg(not(target_arch = "wasm32"))]
 use std::{fs::File, io::BufWriter, path::Path};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -23,10 +25,12 @@ pub const MODES: [(Mode, &str); 6] = [
     (Mode::Fixed, "Fixed"),
 ];
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn save(path: &Path, pixels: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
     save_size(path, pixels, WIDTH, HEIGHT)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn save_size(
     path: &Path,
     pixels: &[u8],
@@ -110,10 +114,11 @@ pub struct Patch {
     pub rgba: Vec<u8>,
 }
 pub fn patches(sheet: &Sheet, mode: Mode, full: bool) -> Vec<Patch> {
-    sheet
-        .changes
-        .0
-        .par_iter()
+    #[cfg(target_arch = "wasm32")]
+    let strips = sheet.changes.0.iter();
+    #[cfg(not(target_arch = "wasm32"))]
+    let strips = sheet.changes.0.par_iter();
+    strips
         .enumerate()
         .filter_map(|(strip, &range)| {
             let (left, right) = if full { (0, W) } else { range };

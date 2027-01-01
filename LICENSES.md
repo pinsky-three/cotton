@@ -32,3 +32,5 @@ Dependencies and external assets retain their own terms. See
 [Pinsky Type’s notices](https://github.com/pinsky-three/pinsky-type/blob/main/LICENSES.md)
 for the geometry library and fonts. The archived
 [Axioms plot](https://github.com/pinsky-three/axioms) is a separate artwork.
+
+The web interface uses DM Sans under the [SIL Open Font License 1.1](web/static/DM-Sans-OFL.txt).

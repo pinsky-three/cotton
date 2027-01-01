@@ -4,6 +4,41 @@
 
 An interactive Bevy 0.18.1 experiment in what happens between a plotting pen and a sheet of 300 g/m² cotton paper. The window looks at a **36 × 24 mm patch**. All ink and paper coefficients are provisional. Use the studies to form hypotheses and plan measurements.
 
+## Browser studio
+
+The [web app](web/) runs locally in your browser. Use **Bands** or **Contours**
+to replay a drawing, **Conformal** to change six maps and combine their layers,
+or **Tinta libre** to draw with three pens on a 14.4 × 9.6 mm patch. Export
+the current frame with **PNG**. Artwork rights are [reserved](LICENSES.md).
+
+The Rust WebAssembly build shares the desktop path parser, conformal equations,
+stroke timing and tile lists. WebGPU runs the original dry print shaders.
+Canvas 2D approximates the grain and marker passes when WebGPU is unavailable.
+Freehand drawing uses the CPU surface solver with 30 µm cells and 1/120 s
+steps. The 3D volume, microscope, full print resolution and vector exports
+remain in the desktop app.
+
+### Run the web app
+
+From this repository alone, build the Railway image and open
+[localhost:8080](http://localhost:8080).
+
+```sh
+docker build -t cotton-studio .
+docker run --rm -p 127.0.0.1:8080:8080 cotton-studio
+```
+
+The root Dockerfile builds the pinned Rust dependencies and serves the static
+files with Caddy on `PORT` (default 8080). The health endpoint is `/healthz`.
+No GPU or user storage is required on the server. To test the WASM API separately,
+install Rust and Node.js and run the following commands.
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo build --manifest-path web/Cargo.toml --target wasm32-unknown-unknown --release --locked
+node web/test.mjs
+```
+
 ## Fresh checkout
 
 Use Git and a current stable Rust toolchain. Clone the three public repositories into the same parent directory. Cotton embeds a plot from [Axioms](https://github.com/pinsky-three/axioms) at compile time and uses the Rust geometry library from [Pinsky Type](https://github.com/pinsky-three/pinsky-type).

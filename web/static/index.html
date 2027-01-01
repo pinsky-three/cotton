@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d0d0d">
+<title>Cotton · Pinsky Studio</title>
+<meta name="description" content="Un estudio de tinta y papel de algodón. Modifica seis transformaciones, reproduce los trazos o dibuja sobre fibras simuladas.">
+<link rel="icon" href="logo.svg">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="studio.js"></script>
+</head>
+<body>
+<header>
+  <a class="mark" href="https://pinsky.studio" aria-label="Pinsky Studio"><img src="logo.svg" alt="Pinsky"></a>
+  <h1>Cotton</h1>
+  <nav aria-label="Estudio">
+    <button data-page="0">Bands</button><button data-page="1">Contours</button>
+    <button data-page="2" aria-pressed="true">Conformal</button><button data-page="8">Tinta libre</button>
+  </nav>
+  <button id="expand" aria-label="Ampliar vista" title="Ampliar vista">
+    <svg viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5M9 20H4v-5"/></svg>
+  </button>
+  <button id="save" class="primary" disabled><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>PNG</button>
+</header>
+<main>
+  <div id="stage">
+    <div id="viewport"><canvas aria-label="Lámina de Cotton" tabindex="0" hidden></canvas>
+    <div role="status" id="status">Preparando el papel…</div></div>
+    <div id="transport">
+      <button id="play" disabled aria-label="Reproducir" title="Reproducir">
+        <svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 4 20 12 6 20Z"/></svg>
+      </button>
+      <input type="range" id="progress" min="0" max="1000" value="1000" aria-label="Progreso del dibujo">
+      <output id="percent" for="progress">100 %</output>
+      <button id="zoomOut" title="Alejar" aria-label="Alejar">−</button>
+      <button id="fit" title="Centrar y ajustar">100 %</button>
+      <button id="zoomIn" title="Acercar" aria-label="Acercar">+</button>
+    </div>
+    <div id="wetInfo" hidden><span>Dibuja sobre el papel</span><span>14,4 × 9,6 mm</span></div>
+  </div>
+  <aside aria-label="Herramientas">
+    <div id="controls"></div>
+    <footer><span id="engine"></span><a href="https://github.com/pinsky-three/cotton" target="_blank" rel="noopener">GitHub ↗</a></footer>
+    <a class="rights" href="https://github.com/pinsky-three/cotton/blob/main/LICENSES.md" target="_blank" rel="noopener">Obras © Bregy Malpartida · Código MIT</a>
+  </aside>
+</main>
+<noscript>Activa JavaScript para usar Cotton.</noscript>
+</body></html>

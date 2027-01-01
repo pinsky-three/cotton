@@ -3,11 +3,20 @@
 use crate::network::Network;
 use crate::paper::{Paper, Site};
 
-pub const W: usize = 1200;
-pub const H: usize = 800;
+// Crop the browser sheet to fit mobile memory while keeping the same cell size.
+pub const W: usize = if cfg!(target_arch = "wasm32") {
+    480
+} else {
+    1200
+};
+pub const H: usize = if cfg!(target_arch = "wasm32") {
+    320
+} else {
+    800
+};
 pub const DX: f32 = 0.03;
-pub const SIZE: Point = [36., 24.];
-pub const CENTER: Point = [18., 12.];
+pub const SIZE: Point = [W as f32 * DX, H as f32 * DX];
+pub const CENTER: Point = [SIZE[0] / 2., SIZE[1] / 2.];
 pub const DT: f32 = 1. / 120.;
 pub const AREA: f32 = DX * DX;
 pub const N: usize = 6;

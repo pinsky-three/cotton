@@ -1,5 +1,6 @@
 //! Contracorriente. All design decisions are made in the parameter chart.
 //! There are no knots, bitmap masks or traced curves in sheet coordinates.
+#[path = "contracorriente/families.rs"]
 mod families;
 use super::{Mark, Vec2, W};
 pub(in crate::gpu) use families::Family;

@@ -1,0 +1,19 @@
+[package]
+name = "cotton-web"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[lib]
+path = "lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+glam = "=0.30.10"
+pinsky_vertical = { git = "https://github.com/pinsky-three/pinsky-type.git", rev = "2fab70ee7bce66cad0a892c791588d2a61669589" }
+
+[profile.release]
+lto = true
+panic = "abort"
+strip = true

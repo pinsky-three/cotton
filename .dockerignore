@@ -1,0 +1,9 @@
+**
+!Caddyfile
+!LICENSE
+!LICENSES.md
+!src/
+!src/**
+!web/
+!web/**
+web/target/
