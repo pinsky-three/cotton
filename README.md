@@ -1,5 +1,7 @@
 # Cotton · Pinsky Studio
 
+[MIT for software](LICENSE) · [Artwork and logos © Bregy Malpartida, all rights reserved](LICENSES.md)
+
 An interactive Bevy 0.18.1 experiment in what happens between a plotting pen and a sheet of 300 g/m² cotton paper. The window looks at a **36 × 24 mm patch**. All ink and paper coefficients are provisional. Use the studies to form hypotheses and plan measurements.
 
 ## Fresh checkout
